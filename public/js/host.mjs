@@ -696,6 +696,9 @@ async function loadInfo() {
     $('upnp').checked = !['off', 'cloud'].includes(info.upnp);
     $('upnpField').classList.toggle('hidden', info.upnp === 'cloud');
     $('lanDetails').classList.toggle('hidden', info.upnp === 'cloud');
+    // Cloud links always work: hide the network notes and the manual-code fallback.
+    $('netNotes').classList.toggle('hidden', info.upnp === 'cloud');
+    $('codeDetails').classList.toggle('hidden', info.upnp === 'cloud');
 
     const lan = $('lanLinks');
     lan.textContent = '';

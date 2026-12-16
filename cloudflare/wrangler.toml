@@ -1,5 +1,5 @@
 # Cloudflare mode. Step by step (in Portuguese): LEIA-ME-CLOUDFLARE.md
-name = "compartilhamento-de-tela"
+name = "vitra"
 main = "worker.js"
 compatibility_date = "2026-12-01"
 compatibility_flags = ["nodejs_compat"]

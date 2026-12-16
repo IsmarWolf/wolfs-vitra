@@ -1,5 +1,5 @@
 /* Compartilhar tela: one small stylesheet for the host page and the viewer.
-   Dark, calm surfaces; one warm accent for actions; red only for "live". */
+   Dark, calm surfaces; one blue accent for actions; red only for "live". */
 :root {
   --bg: #0e0f11;
   --surface: #16171a;
@@ -10,9 +10,9 @@
   --text: #ececef;
   --muted: #a3a6ae;
   --faint: #7a7e87;
-  --accent: #ff8a4c;
-  --accent-hover: #ffa06d;
-  --on-accent: #1d0f05;
+  --accent: #4f8cff;
+  --accent-hover: #74a5ff;
+  --on-accent: #ffffff;
   --live: #ff4f4f;
   --ok: #43cf8e;
   --warn: #f2b84b;

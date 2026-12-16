@@ -198,7 +198,7 @@ function createServer(config, state = {}) {
 
 // The URL only holds characters we generated (no spaces, quotes or &).
 function openBrowser(url) {
-  if (!/^http:\/\/localhost:\d+\/host#h=[a-z0-9]+(&dup=1)?$/.test(url)) return;
+  if (!/^http:\/\/localhost:\d+\/host#h=[a-z0-9]+(&dup=1)?$/.test(url) && !/^https:\/\/[a-z0-9.-]+\/host$/.test(url)) return;
   if (process.platform === 'win32') exec(`start "" "${url}"`, { windowsHide: true }, () => {});
   else execFile(process.platform === 'darwin' ? 'open' : 'xdg-open', [url], () => {});
 }
@@ -258,6 +258,13 @@ async function main() {
   }
   if (config.help) {
     console.log('Uso: node server.js [--port 8787] [--key chave] [--max-viewers 4] [--upnp] [--no-open] [--stun stun:host:porta] [--no-stun]');
+    return;
+  }
+  // Cloud mode published: the page lives on Cloudflare, so just open it; no local server needed.
+  if (config.cloudUrl) {
+    const url = String(config.cloudUrl).replace(/\/+$/, '') + '/host';
+    console.log(`  Abrindo o Vitra: ${url}`);
+    openBrowser(url);
     return;
   }
   const { server, state } = createServer(config);

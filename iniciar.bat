@@ -8,4 +8,4 @@ if errorlevel 1 (
   exit /b 1
 )
 node server.js %*
-pause
+if errorlevel 1 pause
