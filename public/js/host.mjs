@@ -675,11 +675,14 @@ async function loadInfo() {
     const r = await fetch(`/api/info?k=${encodeURIComponent(roomKey)}`, { headers: { 'X-Host-Key': hostKey } });
     if (!r.ok) throw new Error(String(r.status));
     const info = await r.json();
-    $('publicLink').value = info.publicUrl || 'IP público não encontrado. Use o código de convite abaixo.';
+    // 'cloud' (Worker) and 'tunnel' (Cloudflare tunnel from this PC): the link always works.
+    const online = info.upnp === 'cloud' || info.upnp === 'tunnel';
+    $('publicLink').value = info.upnp === 'tunnel-trying' ? 'Criando o seu link…'
+      : info.publicUrl || 'IP público não encontrado. Use o código de convite abaixo.';
     const notes = $('netNotes');
     notes.textContent = '';
     const add = (cls, text) => notes.appendChild(el('li', cls, text));
-    if (info.publicUrl && info.upnp !== 'cloud') add('ok', 'Seu IP público foi encontrado.');
+    if (info.publicUrl && !online) add('ok', 'Seu IP público foi encontrado.');
     if (info.upnp === 'cloud') add('ok', 'Pela nuvem: funciona sem abrir porta. O vídeo vai direto do seu PC.');
     if (info.upnp === 'off') add('warn', `Porta ${info.port} fechada: o link só abre de fora se você abrir essa porta no roteador (ou ligar o UPnP em Ajustes avançados). Sem isso, use o código de convite.`);
     if (info.upnp === 'ok') add('ok', `Porta ${info.port} aberta no roteador automaticamente.`);
@@ -687,18 +690,18 @@ async function loadInfo() {
     if (info.portNote) add('warn', info.portNote);
     for (const n of info.notes || []) add(info.cgnat ? 'bad' : 'warn', n);
     if (info.upnp === 'ok' || info.upnp === 'trying') add('', 'Para testar, abra o link no celular usando 4G ou 5G, com o Wi-Fi desligado.');
-    const blocked = info.cgnat || !info.publicUrl || ['off', 'not-found', 'failed', 'cgnat'].includes(info.upnp);
+    const blocked = !online && info.upnp !== 'tunnel-trying' && (info.cgnat || !info.publicUrl || ['off', 'not-found', 'failed', 'cgnat'].includes(info.upnp));
     $('btnUseCode').classList.toggle('hidden', !blocked);
 
-    $('portField').classList.toggle('hidden', info.upnp === 'cloud');
+    $('portField').classList.toggle('hidden', online);
     if (document.activeElement !== $('port')) $('port').value = info.savedPort || info.port;
     $('portHint').textContent = `Em uso agora: ${info.port}.` + (info.savedPort && info.savedPort !== info.port ? ` A ${info.savedPort} vale quando você abrir o app de novo (se estiver livre).` : ' Se estiver ocupada, o app usa a próxima livre.');
-    $('upnp').checked = !['off', 'cloud'].includes(info.upnp);
-    $('upnpField').classList.toggle('hidden', info.upnp === 'cloud');
-    $('lanDetails').classList.toggle('hidden', info.upnp === 'cloud');
+    $('upnp').checked = !['off', 'cloud', 'tunnel', 'tunnel-trying'].includes(info.upnp);
+    $('upnpField').classList.toggle('hidden', online);
+    $('lanDetails').classList.toggle('hidden', online || !(info.lanUrls || []).length);
     // Cloud links always work: hide the network notes and the manual-code fallback.
-    $('netNotes').classList.toggle('hidden', info.upnp === 'cloud');
-    $('codeDetails').classList.toggle('hidden', info.upnp === 'cloud');
+    $('netNotes').classList.toggle('hidden', online);
+    $('codeDetails').classList.toggle('hidden', online);
 
     const lan = $('lanLinks');
     lan.textContent = '';
@@ -713,7 +716,7 @@ async function loadInfo() {
     }
     if (!(info.lanUrls || []).length) lan.appendChild(el('p', 'small muted', 'Nenhuma rede local encontrada.'));
     if (!iceServers.length) iceServers = info.iceServers || [];
-    if (info.upnp === 'trying') setTimeout(loadInfo, 1500);
+    if (info.upnp === 'trying' || info.upnp === 'tunnel-trying') setTimeout(loadInfo, 1500);
   } catch (e) {
     $('publicLink').value = 'Não foi possível ler as informações do servidor.';
     setTimeout(loadInfo, 3000);

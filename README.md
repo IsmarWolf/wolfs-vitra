@@ -6,6 +6,26 @@ O seu PC é o servidor: não existe servidor de terceiros no meio do vídeo.
 - **Você (anfitrião):** roda um programa pequeno no PC e escolhe a tela no Chrome ou Edge.
 - **Seu amigo:** abre um link no navegador (PC, celular, TV). Não instala nada.
 
+## Jeito fácil: Vitra.exe
+
+1. Baixe o **Vitra.exe** em [Releases](https://github.com/IsmarWolf/wolfs-vitra/releases/latest) e dê dois cliques.
+   Não precisa instalar Node nem nada.
+2. A página abre no navegador. Clique em **Escolher tela e começar**.
+3. Copie o link de **Mande o link** e cole no chat. O amigo clica e já vê a sua tela.
+
+O link é criado na hora por um **túnel da Cloudflare** que sai do seu próprio PC
+(`https://….trycloudflare.com`). Não precisa de conta, não precisa abrir porta no
+roteador e funciona com CGNAT. Cada pessoa que usa o Vitra tem o seu próprio túnel.
+Na primeira vez o Vitra baixa o `cloudflared` (programa oficial da Cloudflare) para
+`%LOCALAPPDATA%\Vitra`.
+
+- O link muda cada vez que você abre o Vitra: mande o novo.
+- Deixe a janela preta aberta enquanto compartilha. Fechar ela encerra o Vitra.
+- Na primeira vez o Windows pode dizer "O Windows protegeu o computador", porque o
+  exe não é assinado: clique em **Mais informações → Executar assim mesmo**.
+- Sem túnel (só rede local, porta ou UPnP): `Vitra.exe --no-tunnel`.
+- Para gerar o exe: `node build/build-exe.js` (Node 25.5+), sai em `dist/Vitra.exe`.
+
 ## Como funciona
 
 ```

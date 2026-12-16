@@ -26,7 +26,13 @@ test('busy port by our own app: ALREADY_RUNNING', async () => {
   const old = createServer(cfg).server;
   const busy = await listen(old, 0);
   const s = http.createServer();
-  await assert.rejects(listenFree(s, busy), (e) => e.code === 'ALREADY_RUNNING');
+  await assert.rejects(listenFree(s, busy), (e) => e.code === 'ALREADY_RUNNING' && e.port === busy);
+  // also when another program holds the first port and our app the next one
+  const other = http.createServer((q, r) => r.end('outro'));
+  await listen(other, busy - 1).then(async () => {
+    await assert.rejects(listenFree(http.createServer(), busy - 1), (e) => e.code === 'ALREADY_RUNNING' && e.port === busy);
+  }, () => {});
+  other.close();
   old.close();
 });
 

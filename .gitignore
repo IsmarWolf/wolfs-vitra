@@ -2,4 +2,4 @@ config.json
 node_modules/
 
 .wrangler/
-launcher/Vitra.exe
+dist/

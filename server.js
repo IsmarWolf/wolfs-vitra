@@ -15,6 +15,13 @@ const { Hub } = require('./lib/hub');
 const { loadConfig, savePort } = require('./lib/config');
 const net = require('./lib/netinfo');
 const upnp = require('./lib/upnp');
+const tunnel = require('./lib/tunnel');
+
+// Inside Vitra.exe (Node single executable) the pages are embedded assets, and
+// config.json lives next to the .exe.
+let sea = null;
+try { sea = require('node:sea'); if (!sea.isSea()) sea = null; } catch (_) { sea = null; }
+const APP_DIR = sea ? path.dirname(process.execPath) : __dirname;
 
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const MIME = {
@@ -31,7 +38,8 @@ function safeEqual(a, b) {
 
 // Requests that came through a proxy or tunnel are never treated as local.
 function isLocalRequest(req) {
-  return net.isLoopback(req.socket.remoteAddress) && !req.headers['x-forwarded-for'] && !req.headers.forwarded;
+  const h = req.headers;
+  return net.isLoopback(req.socket.remoteAddress) && !h['x-forwarded-for'] && !h.forwarded && !h['cf-connecting-ip'];
 }
 
 // Simple brute-force guard for the invite key.
@@ -56,8 +64,13 @@ class AuthGuard {
 
 // One self-contained HTML file (styles and scripts inlined) that a friend can
 // open from disk to join with an invite code, with no server involved.
+function readPublic(rel) {
+  if (sea) return Buffer.from(sea.getAsset(rel.split(path.sep).join('/')));
+  return fs.readFileSync(path.join(PUBLIC_DIR, rel));
+}
+
 function buildStandaloneViewer() {
-  const read = (rel) => fs.readFileSync(path.join(PUBLIC_DIR, rel), 'utf8');
+  const read = (rel) => readPublic(rel).toString('utf8');
   const script = (rel) => '<script>\n' + read(rel).replace(/<\/script/gi, '<\\/script') + '\n</script>';
   return read('index.html')
     .replace('<link rel="stylesheet" href="/css/app.css">', () => '<style>\n' + read('css/app.css') + '\n</style>')
@@ -81,10 +94,13 @@ function createServer(config, state = {}) {
   function serveFile(res, rel, extra = {}) {
     const full = path.normalize(path.join(PUBLIC_DIR, rel));
     if (!full.startsWith(PUBLIC_DIR + path.sep)) return send(res, 403, 'Proibido');
-    fs.readFile(full, (err, data) => {
-      if (err) return send(res, 404, 'Não encontrado');
-      send(res, 200, data, MIME[path.extname(full)] || 'application/octet-stream', extra);
-    });
+    let data;
+    try {
+      data = readPublic(path.relative(PUBLIC_DIR, full));
+    } catch (_) {
+      return send(res, 404, 'Não encontrado');
+    }
+    send(res, 200, data, MIME[path.extname(full)] || 'application/octet-stream', extra);
   }
 
   function info() {
@@ -95,7 +111,8 @@ function createServer(config, state = {}) {
       portNote: state.portNote || null,
       key: config.key,
       lanUrls: state.netStatus.lan.map((a) => `http://${a.address}:${p}/#k=${config.key}`),
-      publicUrl: state.netStatus.publicIp ? `http://${state.netStatus.publicIp}:${p}/#k=${config.key}` : null,
+      publicUrl: state.netStatus.tunnelUrl ? `${state.netStatus.tunnelUrl}/#k=${config.key}`
+        : state.netStatus.publicIp ? `http://${state.netStatus.publicIp}:${p}/#k=${config.key}` : null,
       publicIp: state.netStatus.publicIp,
       upnp: state.netStatus.upnp,
       cgnat: state.netStatus.cgnat,
@@ -198,7 +215,7 @@ function createServer(config, state = {}) {
 
 // The URL only holds characters we generated (no spaces, quotes or &).
 function openBrowser(url) {
-  if (!/^http:\/\/localhost:\d+\/host#h=[a-z0-9]+(&dup=1)?$/.test(url) && !/^https:\/\/[a-z0-9.-]+\/host$/.test(url)) return;
+  if (!/^http:\/\/localhost:\d+\/host#h=[a-z0-9]+(&dup=1)?$/.test(url)) return;
   if (process.platform === 'win32') exec(`start "" "${url}"`, { windowsHide: true }, () => {});
   else execFile(process.platform === 'darwin' ? 'open' : 'xdg-open', [url], () => {});
 }
@@ -251,31 +268,24 @@ async function startUpnp(config, status, log) {
 async function main() {
   let config;
   try {
-    config = loadConfig(process.argv.slice(2));
+    config = loadConfig(process.argv.slice(2), APP_DIR);
   } catch (e) {
     console.error('Erro:', e.message);
     process.exit(1);
   }
   if (config.help) {
-    console.log('Uso: node server.js [--port 8787] [--key chave] [--max-viewers 4] [--upnp] [--no-open] [--stun stun:host:porta] [--no-stun]');
-    return;
-  }
-  // Cloud mode published: the page lives on Cloudflare, so just open it; no local server needed.
-  if (config.cloudUrl) {
-    const url = String(config.cloudUrl).replace(/\/+$/, '') + '/host';
-    console.log(`  Abrindo o Vitra: ${url}`);
-    openBrowser(url);
+    console.log('Uso: node server.js [--port 8787] [--no-tunnel] [--key chave] [--max-viewers 4] [--upnp] [--no-open] [--stun stun:host:porta] [--no-stun]');
     return;
   }
   const { server, state } = createServer(config);
   const wanted = config.port;
   let holder = null;
   try {
-    ({ port: config.port, holder } = await listenFree(server, wanted));
+    ({ port: config.port, holder } = await listenFree(server, wanted, 20, config.tunnel ? '127.0.0.1' : '0.0.0.0'));
   } catch (e) {
     if (e.code === 'ALREADY_RUNNING') {
-      console.log(`O app já está aberto na porta ${wanted}. Mostrando a página dele no navegador.`);
-      await fetch(`http://127.0.0.1:${wanted}/api/focus`).catch(() => {});
+      console.log(`O Vitra já está aberto na porta ${e.port}. Mostrando a página dele no navegador.`);
+      await fetch(`http://127.0.0.1:${e.port}/api/focus`).catch(() => {});
       setTimeout(() => process.exit(0), 3000);
       return;
     }
@@ -326,12 +336,35 @@ async function main() {
       }
     };
 
-    await discoverNetwork(config, state.netStatus);
-    if (state.netStatus.publicIp) log(`IP público: ${state.netStatus.publicIp}`);
-    if (config.upnp) await state.setUpnp(true);
-    else log('UPnP desligado (pode ligar em Ajustes avançados). Sem porta aberta, use o código de convite.');
+    let tunnelChild = null;
+    if (config.tunnel) {
+      state.netStatus.upnp = 'tunnel-trying';
+      try {
+        const bin = await tunnel.ensureCloudflared(log);
+        const t = await tunnel.startTunnel(bin, config.port);
+        tunnelChild = t.child;
+        state.netStatus.tunnelUrl = t.url;
+        state.netStatus.upnp = 'tunnel';
+        log(`Link para os amigos: ${t.url}/#k=${config.key}`);
+        t.child.on('exit', () => {
+          state.netStatus.tunnelUrl = null;
+          state.netStatus.upnp = 'off';
+          state.netStatus.notes = ['O túnel da Cloudflare caiu. Feche e abra o Vitra de novo.'];
+        });
+      } catch (e) {
+        state.netStatus.upnp = 'off';
+        state.netStatus.notes = [`Não deu para criar o túnel da Cloudflare (${e.message}). Use o código de convite (abaixo).`];
+        log('Aviso: ' + state.netStatus.notes[0]);
+      }
+    }
+    if (!state.netStatus.tunnelUrl) {
+      await discoverNetwork(config, state.netStatus);
+      if (state.netStatus.publicIp) log(`IP público: ${state.netStatus.publicIp}`);
+      if (config.upnp) await state.setUpnp(true);
+    }
 
     const cleanup = async () => {
+      if (tunnelChild) tunnelChild.kill();
       await closePort();
       process.exit(0);
     };
@@ -341,11 +374,23 @@ async function main() {
   }
 }
 
-function tryListen(server, port) {
-  return new Promise((resolve, reject) => {
+// On Windows, listening on 127.0.0.1 does not clash with a program on 0.0.0.0, so also
+// check whether something already answers on the port.
+function answers(port) {
+  return new Promise((resolve) => {
+    const s = require('net').connect(port, '127.0.0.1');
+    s.setTimeout(800, () => { s.destroy(); resolve(false); });
+    s.once('connect', () => { s.destroy(); resolve(true); });
+    s.once('error', () => resolve(false));
+  });
+}
+
+function tryListen(server, port, host) {
+  return new Promise(async (resolve, reject) => {
+    if (await answers(port)) return reject(Object.assign(new Error('em uso'), { code: 'EADDRINUSE' }));
     const onErr = (e) => reject(e);
     server.once('error', onErr);
-    server.listen(port, '0.0.0.0', () => { server.off('error', onErr); resolve(server.address().port); });
+    server.listen(port, host, () => { server.off('error', onErr); resolve(server.address().port); });
   });
 }
 
@@ -360,17 +405,18 @@ async function whoHolds(port) {
   return null;
 }
 
-// Listens on `port`, or the next free one. If the current app holds `port`, fails with ALREADY_RUNNING.
+// Listens on `port`, or the next free one. If this app already holds one of the ports, fails with ALREADY_RUNNING.
 // Returns { port, holder } where holder says who had the wanted port.
-async function listenFree(server, port, tries = 20) {
+async function listenFree(server, port, tries = 20, host = '0.0.0.0') {
   let holder = null;
   for (let p = port; p < port + tries && p <= 65535; p++) {
     try {
-      return { port: await tryListen(server, p), holder };
+      return { port: await tryListen(server, p, host), holder };
     } catch (e) {
       if (e.code !== 'EADDRINUSE') throw e;
-      if (p === port) holder = await whoHolds(p);
-      if (holder === 'app') throw Object.assign(new Error('já aberto'), { code: 'ALREADY_RUNNING' });
+      const who = await whoHolds(p);
+      if (p === port) holder = who;
+      if (who === 'app') throw Object.assign(new Error('já aberto'), { code: 'ALREADY_RUNNING', port: p });
     }
   }
   throw new Error(`As portas ${port} a ${port + tries - 1} estão todas ocupadas.`);
@@ -378,4 +424,4 @@ async function listenFree(server, port, tries = 20) {
 
 if (require.main === module) main();
 
-module.exports = { createServer, AuthGuard, isLocalRequest, buildStandaloneViewer, listenFree };
+module.exports = { createServer, AuthGuard, isLocalRequest, buildStandaloneViewer, listenFree, main };
