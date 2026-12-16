@@ -1,0 +1,31 @@
+# Cloudflare mode. Step by step (in Portuguese): LEIA-ME-CLOUDFLARE.md
+name = "compartilhamento-de-tela"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+compatibility_flags = ["nodejs_compat"]
+
+[assets]
+directory = "../public"
+binding = "ASSETS"
+run_worker_first = ["/ws", "/api/*", "/assistir.html"]
+
+[alias]
+"dgram" = "./stub.js"
+"os" = "./stub.js"
+
+[[durable_objects.bindings]]
+name = "ROOM"
+class_name = "Room"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Room"]
+
+[dev]
+port = 8790
+
+[vars]
+MAX_VIEWERS = "4"
+# Optional TURN, any provider: a JSON list in the same format as config.json's iceServers.
+# ICE_SERVERS = '[{"urls":"turn:turn.exemplo.com:3478","username":"u","credential":"s"}]'
+# Cloudflare's TURN: set the secrets TURN_KEY_ID and TURN_KEY_API_TOKEN instead (see the guide).

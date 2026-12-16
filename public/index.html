@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#000000">
+<title>Vitra · Assistir tela</title>
+<link rel="icon" href="/favicon.svg">
+<link rel="stylesheet" href="/css/app.css">
+</head>
+<body class="watch">
+<div class="viewer" id="stage">
+  <video id="video" playsinline autoplay disablepictureinpicture aria-label="Tela compartilhada"></video>
+  <canvas id="canvas" class="hidden" aria-label="Tela compartilhada (modo reserva)"></canvas>
+
+  <div class="hud-top" id="bar">
+    <span class="hud-chip" id="titleChip"><span class="dot" aria-hidden="true"></span><span id="title">Assistir tela</span></span>
+    <span class="hud-chip q hidden" id="quality" title="Atraso estimado entre a tela do anfitrião e a sua"></span>
+  </div>
+
+  <div class="stats-panel hidden" id="stats" aria-label="Estatísticas da conexão"></div>
+
+  <div class="controls" id="controls" role="toolbar" aria-label="Controles">
+    <button class="ctl hidden" id="btnSound" aria-pressed="true" aria-keyshortcuts="M" title="Som (M)">
+      <svg class="i on-state" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5 6 9H3v6h3l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/></svg>
+      <svg class="i off-state" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5 6 9H3v6h3l5 4V5z"/><path d="m22 9-6 6M16 9l6 6"/></svg>
+      <span class="lbl" id="lblSound">Som ligado</span>
+    </button>
+    <button class="ctl" id="btnFit" title="Como a imagem ocupa a tela">
+      <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 12h10M7 12l2.5-2.5M7 12l2.5 2.5M17 12l-2.5-2.5M17 12l-2.5 2.5"/></svg>
+      <span class="lbl" id="lblFit">Inteira</span>
+    </button>
+    <button class="ctl" id="btnStats" aria-pressed="false" aria-keyshortcuts="S" title="Estatísticas (S)">
+      <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>
+      <span class="lbl">Estatísticas</span>
+    </button>
+    <button class="ctl accent hidden" id="btnMode" title="Tentar a conexão direta de novo">
+      <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.6-6.4L21 8"/><path d="M21 3v5h-5"/></svg>
+      <span class="lbl" id="lblMode">Conexão direta</span>
+    </button>
+    <button class="ctl" id="btnFull" aria-keyshortcuts="F" title="Tela cheia (F)">
+      <svg class="i off-state" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3"/></svg>
+      <svg class="i on-state" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3v3a2 2 0 0 1-2 2H3M21 8h-3a2 2 0 0 1-2-2V3M3 16h3a2 2 0 0 1 2 2v3M16 21v-3a2 2 0 0 1 2-2h3"/></svg>
+      <span class="lbl" id="lblFull">Tela cheia</span>
+    </button>
+  </div>
+
+  <button class="btn primary lg unmute hidden" id="btnUnmute">
+    <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5 6 9H3v6h3l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/></svg>Toque para ouvir o som
+  </button>
+
+  <div class="overlay" id="ovJoin" role="dialog" aria-modal="true" aria-labelledby="joinTitle">
+    <div class="sheet">
+      <span class="badge-icon" aria-hidden="true"><svg class="i" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg></span>
+      <div class="stack">
+        <h2 id="joinTitle">Você foi chamado para ver uma tela</h2>
+        <p>A imagem vem direto do computador de quem te mandou o link. Não precisa instalar nada.</p>
+      </div>
+      <div class="field"><label for="name">Seu nome (aparece para o anfitrião)</label><input type="text" id="name" maxlength="40" placeholder="Visitante" autocomplete="nickname" enterkeyhint="go"></div>
+      <button class="btn primary lg block" id="btnJoin">Entrar</button>
+      <p class="small faint">Dica: toque duas vezes na imagem para tela cheia.</p>
+    </div>
+  </div>
+
+  <div class="overlay hidden" id="ovCode" role="dialog" aria-modal="true" aria-labelledby="codeTitle">
+    <div class="sheet">
+      <div id="codeStep1" class="stack">
+        <span class="stepper">Passo 1 de 2</span>
+        <h2 id="codeTitle">Cole o código de convite</h2>
+        <p>Quem te convidou mandou um código que começa com TELA1-.</p>
+        <label for="offerCode" class="sr-only">Código de convite</label>
+        <textarea id="offerCode" placeholder="TELA1-…" aria-describedby="offerErr"></textarea>
+        <span id="offerErr" class="field-err" role="alert"></span>
+        <button class="btn primary lg block" id="btnMakeAnswer">Gerar resposta</button>
+      </div>
+      <div id="codeStep2" class="stack hidden">
+        <span class="stepper">Passo 2 de 2</span>
+        <h2>Mande esta resposta de volta</h2>
+        <p>Copie e envie para quem te convidou. A tela aparece assim que a pessoa colar a resposta.</p>
+        <label for="answerOut" class="sr-only">Código de resposta</label>
+        <textarea id="answerOut" readonly></textarea>
+        <button class="btn primary lg block" id="btnCopyAnswer">Copiar resposta</button>
+        <p class="small faint" id="codeWait" role="status">Aguardando a outra pessoa colar a resposta…</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="overlay hidden" id="ovWait" role="status" aria-live="polite">
+    <div class="sheet center">
+      <div class="spinner" aria-hidden="true"></div>
+      <h2 id="waitText">Conectando…</h2>
+      <p id="waitSub"></p>
+    </div>
+  </div>
+
+  <div class="overlay hidden" id="ovError" role="alertdialog" aria-modal="true" aria-labelledby="errTitle" aria-describedby="errText">
+    <div class="sheet">
+      <span class="badge-icon bad" aria-hidden="true"><svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16h.01"/></svg></span>
+      <div class="stack">
+        <h2 id="errTitle">Não deu certo</h2>
+        <p id="errText"></p>
+      </div>
+      <button class="btn primary lg block" id="btnRetry">Tentar de novo</button>
+    </div>
+  </div>
+</div>
+<script src="/js/invite.js"></script>
+<script src="/js/viewer.js"></script>
+</body>
+</html>

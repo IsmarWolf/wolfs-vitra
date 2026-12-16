@@ -1,0 +1,374 @@
+#!/usr/bin/env node
+'use strict';
+// Vitra: screen sharing that runs on the PC that shares its screen.
+// Serves the pages, relays WebRTC signaling, and opens the router port (UPnP).
+// Usage: node server.js [--port 8787] [--key minhachave] [--upnp] [--no-open]
+
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const { execFile, exec } = require('child_process');
+
+const { handleUpgrade } = require('./lib/ws');
+const { Hub } = require('./lib/hub');
+const { loadConfig, savePort } = require('./lib/config');
+const net = require('./lib/netinfo');
+const upnp = require('./lib/upnp');
+
+const PUBLIC_DIR = path.join(__dirname, 'public');
+const MIME = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png',
+  '.ico': 'image/x-icon', '.json': 'application/json',
+};
+
+function safeEqual(a, b) {
+  const x = Buffer.from(String(a || ''));
+  const y = Buffer.from(String(b || ''));
+  return x.length === y.length && crypto.timingSafeEqual(x, y);
+}
+
+// Requests that came through a proxy or tunnel are never treated as local.
+function isLocalRequest(req) {
+  return net.isLoopback(req.socket.remoteAddress) && !req.headers['x-forwarded-for'] && !req.headers.forwarded;
+}
+
+// Simple brute-force guard for the invite key.
+class AuthGuard {
+  constructor({ maxFails = 8, windowMs = 10 * 60 * 1000 } = {}) {
+    this.maxFails = maxFails;
+    this.windowMs = windowMs;
+    this.fails = new Map();
+  }
+  blocked(ip) {
+    const f = this.fails.get(ip);
+    if (!f) return false;
+    if (Date.now() - f.first > this.windowMs) { this.fails.delete(ip); return false; }
+    return f.count >= this.maxFails;
+  }
+  fail(ip) {
+    const f = this.fails.get(ip);
+    if (!f || Date.now() - f.first > this.windowMs) this.fails.set(ip, { count: 1, first: Date.now() });
+    else f.count++;
+  }
+}
+
+// One self-contained HTML file (styles and scripts inlined) that a friend can
+// open from disk to join with an invite code, with no server involved.
+function buildStandaloneViewer() {
+  const read = (rel) => fs.readFileSync(path.join(PUBLIC_DIR, rel), 'utf8');
+  const script = (rel) => '<script>\n' + read(rel).replace(/<\/script/gi, '<\\/script') + '\n</script>';
+  return read('index.html')
+    .replace('<link rel="stylesheet" href="/css/app.css">', () => '<style>\n' + read('css/app.css') + '\n</style>')
+    .replace('<script src="/js/invite.js"></script>', () => script('js/invite.js'))
+    .replace('<script src="/js/viewer.js"></script>', () => script('js/viewer.js'));
+}
+
+function createServer(config, state = {}) {
+  const hub = new Hub(config);
+  const guard = new AuthGuard();
+  state.netStatus = state.netStatus || { lan: [], publicIp: null, upnp: 'off', cgnat: false, notes: [] };
+
+  function send(res, status, body, type = 'text/plain; charset=utf-8', extra = {}) {
+    res.writeHead(status, {
+      'Content-Type': type, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'no-referrer', ...extra,
+    });
+    res.end(body);
+  }
+
+  function serveFile(res, rel, extra = {}) {
+    const full = path.normalize(path.join(PUBLIC_DIR, rel));
+    if (!full.startsWith(PUBLIC_DIR + path.sep)) return send(res, 403, 'Proibido');
+    fs.readFile(full, (err, data) => {
+      if (err) return send(res, 404, 'Não encontrado');
+      send(res, 200, data, MIME[path.extname(full)] || 'application/octet-stream', extra);
+    });
+  }
+
+  function info() {
+    const p = config.port;
+    return {
+      port: p,
+      savedPort: state.savedPort || p,
+      portNote: state.portNote || null,
+      key: config.key,
+      lanUrls: state.netStatus.lan.map((a) => `http://${a.address}:${p}/#k=${config.key}`),
+      publicUrl: state.netStatus.publicIp ? `http://${state.netStatus.publicIp}:${p}/#k=${config.key}` : null,
+      publicIp: state.netStatus.publicIp,
+      upnp: state.netStatus.upnp,
+      cgnat: state.netStatus.cgnat,
+      notes: state.netStatus.notes,
+      iceServers: config.iceServers,
+      ...hub.publicState(),
+    };
+  }
+
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url, 'http://x');
+    const p = decodeURIComponent(url.pathname);
+    if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, 'Método não permitido');
+
+    if (p === '/' || p === '/index.html') return serveFile(res, 'index.html');
+    if (p === '/assistir.html') {
+      try {
+        return send(res, 200, buildStandaloneViewer(), MIME['.html'], { 'Content-Disposition': 'attachment; filename="assistir.html"' });
+      } catch (e) {
+        return send(res, 500, 'Erro ao montar assistir.html');
+      }
+    }
+    if (p === '/host' || p === '/host.html') {
+      if (!isLocalRequest(req)) return send(res, 403, 'A página do anfitrião só abre neste PC.');
+      return serveFile(res, 'host.html');
+    }
+    if (p === '/api/upnp') {
+      if (!isLocalRequest(req) || !safeEqual(req.headers['x-host-key'], config.hostKey)) return send(res, 403, 'Proibido');
+      if (!state.setUpnp) return send(res, 503, 'Indisponível');
+      state.setUpnp(url.searchParams.get('on') === '1').catch(() => {});
+      return send(res, 200, JSON.stringify(info()), 'application/json');
+    }
+    // Lets a second copy of the app see that this one is already running.
+    if (p === '/api/ping') {
+      if (!isLocalRequest(req)) return send(res, 403, 'Proibido');
+      return send(res, 200, JSON.stringify({ app: 'vitra' }), 'application/json');
+    }
+    if (p === '/api/focus') {
+      if (!isLocalRequest(req)) return send(res, 403, 'Proibido');
+      if (state.onFocus) state.onFocus();
+      return send(res, 200, 'ok');
+    }
+    if (p === '/api/port') {
+      if (!isLocalRequest(req) || !safeEqual(req.headers['x-host-key'], config.hostKey)) return send(res, 403, 'Proibido');
+      const n = Number(url.searchParams.get('p'));
+      try {
+        savePort(config.configFile, n);
+      } catch (e) {
+        return send(res, 400, e.message);
+      }
+      state.savedPort = n;
+      return send(res, 200, JSON.stringify(info()), 'application/json');
+    }
+    if (p === '/api/info') {
+      if (!isLocalRequest(req) || !safeEqual(req.headers['x-host-key'], config.hostKey)) return send(res, 403, 'Proibido');
+      return send(res, 200, JSON.stringify(info()), 'application/json');
+    }
+    if (p.startsWith('/js/') || p.startsWith('/css/') || p === '/favicon.svg') return serveFile(res, p.slice(1));
+    return send(res, 404, 'Não encontrado');
+  });
+
+  server.on('upgrade', (req, socket) => {
+    socket.on('error', () => {});
+    const url = new URL(req.url, 'http://x');
+    if (url.pathname !== '/ws') return socket.destroy();
+    const ip = net.cleanAddr(req.socket.remoteAddress);
+    const role = url.searchParams.get('role');
+
+    if (role === 'host') {
+      if (!isLocalRequest(req) || !safeEqual(url.searchParams.get('h'), config.hostKey)) {
+        socket.end('HTTP/1.1 403 Forbidden\r\n\r\n');
+        return;
+      }
+      const conn = handleUpgrade(req, socket);
+      if (conn) hub.attachHost(conn);
+      return;
+    }
+    if (role === 'viewer') {
+      if (guard.blocked(ip)) { socket.end('HTTP/1.1 429 Too Many Requests\r\n\r\n'); return; }
+      const conn = handleUpgrade(req, socket);
+      if (!conn) return;
+      if (!safeEqual(url.searchParams.get('k'), config.key)) {
+        guard.fail(ip);
+        conn.sendJSON({ t: 'error', code: 'bad-key', message: 'Link ou chave inválida' });
+        conn.close(4002, 'bad key');
+        return;
+      }
+      hub.attachViewer(conn, {
+        name: url.searchParams.get('name') || '',
+        addr: req.socket.remoteAddress,
+        localAddr: req.socket.localAddress,
+      });
+      return;
+    }
+    socket.destroy();
+  });
+
+  return { server, hub, info, state };
+}
+
+// The URL only holds characters we generated (no spaces, quotes or &).
+function openBrowser(url) {
+  if (!/^http:\/\/localhost:\d+\/host#h=[a-z0-9]+(&dup=1)?$/.test(url)) return;
+  if (process.platform === 'win32') exec(`start "" "${url}"`, { windowsHide: true }, () => {});
+  else execFile(process.platform === 'darwin' ? 'open' : 'xdg-open', [url], () => {});
+}
+
+async function discoverNetwork(config, status) {
+  status.lan = net.lanAddresses();
+  const stun = (config.iceServers || []).map((s) => [].concat(s.urls)).flat().find((u) => /^stun:/i.test(u));
+  const stunResult = stun ? await net.stunPublicAddress(stun) : null;
+  if (stunResult) status.publicIp = stunResult.address;
+
+}
+
+// Asks the router to forward the port. Every note so far is about UPnP, so they reset here.
+async function startUpnp(config, status, log) {
+  status.notes = [];
+  status.cgnat = false;
+  status.upnp = 'trying';
+  try {
+    const gw = await upnp.findGateway();
+    if (!gw) {
+      status.upnp = 'not-found';
+      status.notes.push('O roteador não respondeu ao UPnP. Abra a porta manualmente ou use o código de convite.');
+      return null;
+    }
+    const ext = await upnp.getExternalIP(gw).catch(() => null);
+    if (ext && (net.isCgnatIPv4(ext) || net.isPrivateIPv4(ext))) {
+      status.cgnat = true;
+      status.upnp = 'cgnat';
+      status.notes.push(net.isCgnatIPv4(ext)
+        ? `O roteador recebe o IP ${ext}, que é da operadora (CGNAT). Abrir porta não vai funcionar: use o código de convite.`
+        : `O roteador recebe o IP ${ext}, de outro roteador antes dele (modem da operadora?). Abrir porta só neste não basta: use o código de convite ou coloque o modem em modo bridge.`);
+      return null;
+    }
+    if (ext && status.publicIp && ext !== status.publicIp) {
+      status.cgnat = true;
+      status.notes.push(`O roteador diz ${ext}, mas a internet vê ${status.publicIp}. Provavelmente há CGNAT: prefira o código de convite.`);
+    }
+    if (!status.publicIp && ext) status.publicIp = ext;
+    await upnp.addPortMapping(gw, { externalPort: config.port, internalPort: config.port });
+    status.upnp = 'ok';
+    log(`UPnP: porta ${config.port} aberta no roteador.`);
+    return gw;
+  } catch (e) {
+    status.upnp = 'failed';
+    status.notes.push(`UPnP falhou (${e.message}). Abra a porta TCP ${config.port} no roteador ou use o código de convite.`);
+    return null;
+  }
+}
+
+async function main() {
+  let config;
+  try {
+    config = loadConfig(process.argv.slice(2));
+  } catch (e) {
+    console.error('Erro:', e.message);
+    process.exit(1);
+  }
+  if (config.help) {
+    console.log('Uso: node server.js [--port 8787] [--key chave] [--max-viewers 4] [--upnp] [--no-open] [--stun stun:host:porta] [--no-stun]');
+    return;
+  }
+  const { server, state } = createServer(config);
+  const wanted = config.port;
+  let holder = null;
+  try {
+    ({ port: config.port, holder } = await listenFree(server, wanted));
+  } catch (e) {
+    if (e.code === 'ALREADY_RUNNING') {
+      console.log(`O app já está aberto na porta ${wanted}. Mostrando a página dele no navegador.`);
+      await fetch(`http://127.0.0.1:${wanted}/api/focus`).catch(() => {});
+      setTimeout(() => process.exit(0), 3000);
+      return;
+    }
+    console.error('Erro no servidor:', e.message);
+    process.exit(1);
+  }
+  server.on('error', (e) => console.error('Erro no servidor:', e.message));
+  state.savedPort = wanted;
+  if (holder === 'old-app') state.portNote = `Uma cópia antiga deste app já está aberta na porta ${wanted}. Feche aquela janela do servidor; esta está usando a ${config.port}.`;
+  else if (config.port !== wanted) state.portNote = `A porta ${wanted} estava ocupada por outro programa, então o app está usando a ${config.port}.`;
+  {
+    const hostUrl = `http://localhost:${config.port}/host#h=${config.hostKey}`;
+    state.onFocus = () => openBrowser(hostUrl + '&dup=1');
+    if (state.portNote) console.log('  ' + state.portNote);
+    console.log('');
+    console.log('  Vitra rodando.');
+    console.log(`  Abra no seu PC (Chrome ou Edge): ${hostUrl}`);
+    console.log('  Os links para o seu amigo aparecem nessa página.');
+    console.log('  Para parar: feche esta janela ou aperte Ctrl+C.');
+    console.log('');
+    if (config.openBrowser) openBrowser(hostUrl);
+
+    const log = (m) => console.log('  ' + m);
+    let gw = null;
+    let renew = null;
+    const closePort = async () => {
+      clearInterval(renew);
+      const g = gw;
+      gw = null;
+      if (g) {
+        await Promise.race([
+          upnp.deletePortMapping(g, { externalPort: config.port }).catch(() => {}),
+          new Promise((r) => setTimeout(r, 1500)),
+        ]);
+        log(`UPnP: porta ${config.port} fechada no roteador.`);
+      }
+    };
+    state.setUpnp = async (on) => {
+      await closePort();
+      const st = state.netStatus;
+      if (!on) { st.upnp = 'off'; st.cgnat = false; st.notes = []; return; }
+      gw = await startUpnp(config, st, log);
+      for (const n of st.notes) log('Aviso: ' + n);
+      if (gw) {
+        renew = setInterval(() => {
+          upnp.addPortMapping(gw, { externalPort: config.port, internalPort: config.port }).catch(() => {});
+        }, 30 * 60 * 1000);
+      }
+    };
+
+    await discoverNetwork(config, state.netStatus);
+    if (state.netStatus.publicIp) log(`IP público: ${state.netStatus.publicIp}`);
+    if (config.upnp) await state.setUpnp(true);
+    else log('UPnP desligado (pode ligar em Ajustes avançados). Sem porta aberta, use o código de convite.');
+
+    const cleanup = async () => {
+      await closePort();
+      process.exit(0);
+    };
+    process.on('SIGINT', cleanup);
+    process.on('SIGTERM', cleanup);
+    process.on('SIGHUP', cleanup); // closing the console window on Windows
+  }
+}
+
+function tryListen(server, port) {
+  return new Promise((resolve, reject) => {
+    const onErr = (e) => reject(e);
+    server.once('error', onErr);
+    server.listen(port, '0.0.0.0', () => { server.off('error', onErr); resolve(server.address().port); });
+  });
+}
+
+// Which program holds this port: 'app' (this app), 'old-app' (an older copy without /api/ping) or null.
+async function whoHolds(port) {
+  const get = (p) => fetch(`http://127.0.0.1:${port}${p}`, { signal: AbortSignal.timeout(1500) });
+  try {
+    const r = await get('/api/ping');
+    if (r.ok && (await r.json()).app === 'vitra') return 'app';
+    if ((await (await get('/')).text()).includes('<title>Assistir tela</title>')) return 'old-app';
+  } catch (_) { /* not an HTTP server we know */ }
+  return null;
+}
+
+// Listens on `port`, or the next free one. If the current app holds `port`, fails with ALREADY_RUNNING.
+// Returns { port, holder } where holder says who had the wanted port.
+async function listenFree(server, port, tries = 20) {
+  let holder = null;
+  for (let p = port; p < port + tries && p <= 65535; p++) {
+    try {
+      return { port: await tryListen(server, p), holder };
+    } catch (e) {
+      if (e.code !== 'EADDRINUSE') throw e;
+      if (p === port) holder = await whoHolds(p);
+      if (holder === 'app') throw Object.assign(new Error('já aberto'), { code: 'ALREADY_RUNNING' });
+    }
+  }
+  throw new Error(`As portas ${port} a ${port + tries - 1} estão todas ocupadas.`);
+}
+
+if (require.main === module) main();
+
+module.exports = { createServer, AuthGuard, isLocalRequest, buildStandaloneViewer, listenFree };
