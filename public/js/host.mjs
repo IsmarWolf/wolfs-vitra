@@ -2,7 +2,7 @@
 import {
   DEFAULT_SETTINGS, PRESETS, normalizeSettings, applyPreset, displayMediaOptions,
   trackConstraints, contentHint, mergeSenderParameters, orderCodecs, diffSettings,
-  estimateUploadMbps,
+  estimateUploadMbps, withStartBitrate,
 } from './settings.mjs';
 
 const $ = (id) => document.getElementById(id);
@@ -38,7 +38,25 @@ const hostKey = new URLSearchParams(location.hash.slice(1)).get('h') || '';
 const roomKey = new URLSearchParams(location.hash.slice(1)).get('k') || ''; // only in cloud mode
 const STORAGE = 'tela.settings.v1';
 
-let settings = normalizeSettings(JSON.parse(localStorage.getItem(STORAGE) || '{}'));
+// Firefox can capture the screen but: no audio with it, encoder tops out at 60 FPS and
+// it holds video near 5 Mbps by itself; H.264 there is a slow software encoder.
+const IS_FIREFOX = /firefox\//i.test((typeof navigator !== 'undefined' && navigator.userAgent) || '');
+const MAX_FPS = IS_FIREFOX ? 60 : 144;
+const forBrowser = (s) => (s.fps > MAX_FPS ? { ...s, fps: MAX_FPS } : s);
+let settings = forBrowser(normalizeSettings(JSON.parse(localStorage.getItem(STORAGE) || '{}')));
+// Codec used for "Automático". Measured on 1080p with motion at 144 FPS asked:
+// Edge with VP8 (software) gave 22-32 FPS at under 1 Mbps; H.264 (graphics card) 50 FPS
+// at 7+ Mbps. Firefox is the other way round: H.264 9-11 FPS, VP8 59 FPS.
+// (mediaCapabilities.encodingInfo says "not power efficient" even with the GPU in use.)
+let autoCodec = 'VP8';
+function detectAutoCodec() {
+  let h264 = false;
+  try { h264 = RTCRtpSender.getCapabilities('video').codecs.some((c) => /h264/i.test(c.mimeType)); } catch (_) { /* old browser */ }
+  if (!IS_FIREFOX && h264) autoCodec = 'H264';
+  const auto = document.querySelector && document.querySelector('#codec option[value="auto"]');
+  if (auto) auto.textContent = autoCodec === 'H264' ? 'Automático (H.264, usa a placa de vídeo)' : 'Automático (VP8)';
+}
+const codecToUse = () => (settings.codec === 'auto' ? autoCodec : settings.codec);
 let stream = null;
 let ws = null;
 let iceServers = [];
@@ -73,10 +91,12 @@ function onServerMessage(m) {
       iceServers = m.iceServers || [];
       for (const v of m.viewers || []) addViewer(v);
       break;
-    case 'viewer-join':
+    case 'viewer-join': {
+      const isNew = !peers.has(m.id);
       addViewer(m);
-      toast(`${m.name || 'Visitante'} entrou${m.lan ? ' (rede local)' : ''}.`, 'ok');
+      if (isNew) toast(`${m.name || 'Visitante'} entrou${m.lan ? ' (rede local)' : ''}.`, 'ok');
       break;
+    }
     case 'viewer-leave': {
       const p = peers.get(m.id);
       if (p) toast(`${p.info.name || 'Visitante'} saiu.`);
@@ -87,6 +107,8 @@ function onServerMessage(m) {
       const p = peers.get(m.id);
       if (p) {
         p.info.mode = m.mode;
+        p.info.reason = m.reason || '';
+        if (m.mode === 'jpeg') toast(`${p.info.name || 'Visitante'} entrou no modo reserva: ${m.reason || 'a conexão direta falhou'}.`, 'warn');
         if (m.mode === 'jpeg' && p.pc) { p.pc.close(); p.pc = null; }
         if (m.mode === 'rtc' && !p.pc && stream) startPeer(m.id);
       }
@@ -118,6 +140,10 @@ async function startCapture() {
     else toast('Não foi possível capturar a tela: ' + e.message, 'bad');
     return;
   }
+  if (settings.audio && !s.getAudioTracks().length && IS_FIREFOX) {
+    const a = await micAudio();
+    if (a) s.addTrack(a);
+  }
   const hadAudio = stream ? stream.getAudioTracks().length > 0 : null;
   const old = stream;
   stopJpegTrack();
@@ -142,8 +168,59 @@ async function startCapture() {
   }
   setLive(true);
   updateCaptureInfo();
+  updateAudioHint();
   updateJpegLoop();
   sendSettings();
+}
+
+// Firefox: the PC sound does not come with the screen, so take it from an audio input
+// (Stereo Mix / a virtual cable for the PC sound, or a microphone). Firefox asks which one.
+async function micAudio() {
+  try {
+    const m = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+    const t = m.getAudioTracks()[0];
+    toast(`Som: ${t.label || 'entrada de áudio'}.`, 'ok');
+    return t;
+  } catch (e) {
+    toast('O som não foi ligado: ' + (e.name === 'NotAllowedError' ? 'você não permitiu a entrada de áudio.' : e.message), 'warn');
+    return null;
+  }
+}
+
+// Turns sound on/off while live. Firefox: add/remove the audio input, no new screen
+// picker. Chrome/Edge: the sound comes with the screen, so the picker opens again.
+async function setAudioLive(on) {
+  if (!IS_FIREFOX) return startCapture();
+  const old = stream.getAudioTracks();
+  const add = on && !old.length ? await micAudio() : null;
+  if (on && !old.length && !add) { updateAudioHint(); return; }
+  old.forEach((t) => { if (!on) { stream.removeTrack(t); t.stop(); } });
+  if (add) stream.addTrack(add);
+  for (const [id, p] of peers) {
+    if (p.kind === 'ws' && p.info.mode !== 'jpeg') startPeer(id);
+    else if (p.kind === 'code') closePeer(id);
+  }
+  updateCaptureInfo();
+  updateAudioHint();
+}
+
+function updateAudioHint() {
+  const hint = $('recaptureHint');
+  const has = stream && stream.getAudioTracks().length > 0;
+  hint.classList.remove('warn-text');
+  if (IS_FIREFOX) {
+    hint.textContent = 'O Firefox não captura o som do PC junto com a tela. Ao ligar, ele pergunta qual entrada de som usar. '
+      + 'Para mandar o som do PC escolha "Mixagem estéreo". Se ela não aparecer, ative no Windows: Configurações > Sistema > Som > '
+      + 'Mais configurações de som > Gravação > clique com o botão direito > Mostrar dispositivos desabilitados > Mixagem estéreo > Habilitar. '
+      + 'Sem ela, um cabo virtual (VB-Audio Cable) também serve. Escolher o microfone manda a sua voz. '
+      + 'No Chrome ou no Edge o som do PC vai junto com a tela, sem nada disso.';
+  } else if (settings.audio && stream && !has) {
+    hint.textContent = 'O som não veio. Clique em Trocar tela e, na janela de escolha, marque "Compartilhar áudio do sistema" (Tela inteira) '
+      + 'ou "Compartilhar áudio da aba" (Aba). Janelas soltas não têm som no Chrome/Edge.';
+    hint.classList.add('warn-text');
+  } else {
+    hint.textContent = 'Mudar o som ou o cursor abre a escolha da tela de novo (o navegador exige).';
+  }
 }
 
 function stopCapture() {
@@ -216,7 +293,7 @@ function newPeerConnection() {
   if (at) pc.addTransceiver(at, { direction: 'sendonly', streams: [stream] });
   try {
     const caps = RTCRtpSender.getCapabilities('video');
-    if (caps && vtx.setCodecPreferences) vtx.setCodecPreferences(orderCodecs(caps.codecs, settings.codec));
+    if (caps && vtx.setCodecPreferences) vtx.setCodecPreferences(orderCodecs(caps.codecs, codecToUse()));
   } catch (e) { console.warn('codec preference', e); }
   return { pc, videoSender: vtx.sender };
 }
@@ -248,7 +325,9 @@ async function onSignal(id, data) {
   if (!p || !p.pc || !data) return;
   try {
     if (data.sdp && data.sdp.type === 'answer') {
-      await p.pc.setRemoteDescription(data.sdp);
+      // Start near the chosen quality instead of ~300 kbps (Chrome/Edge; others ignore it).
+      const kbps = settings.bitrateKbps || estimateUploadMbps(settings) * 1000;
+      await p.pc.setRemoteDescription({ type: 'answer', sdp: withStartBitrate(data.sdp.sdp, kbps / 2) });
       for (const c of p.pending.splice(0)) await p.pc.addIceCandidate(c).catch(() => {});
     } else if (data.candidate) {
       if (p.pc.remoteDescription) await p.pc.addIceCandidate(data.candidate).catch(() => {});
@@ -509,7 +588,7 @@ function fillForm() {
 
 async function updateSettings(next) {
   const prev = settings;
-  settings = normalizeSettings(next);
+  settings = forBrowser(normalizeSettings(next));
   localStorage.setItem(STORAGE, JSON.stringify(settings));
   fillForm();
   const d = diffSettings(prev, settings);
@@ -521,10 +600,17 @@ async function updateSettings(next) {
     updateCaptureInfo();
   }
   if (stream && d.needsRenegotiation) {
-    for (const [id, p] of peers) if (p.kind === 'ws' && p.info.mode !== 'jpeg') startPeer(id);
+    for (const [id, p] of peers) {
+      if (p.kind === 'ws' && p.info.mode !== 'jpeg') startPeer(id);
+      else if (p.kind === 'code') toast(`${p.name} entrou por convite: o novo codec vale num próximo convite.`, 'warn');
+    }
   }
-  if (stream && prev.audio !== settings.audio) toast('Para mudar o som, clique em Trocar tela e escolha de novo.');
   sendSettings();
+  // Sound and cursor are fixed when the screen is chosen: choose again right away
+  // (this runs from the click, so the browser lets the picker open).
+  if (stream && prev.audio !== settings.audio) await setAudioLive(settings.audio);
+  else if (stream && prev.cursor !== settings.cursor) await startCapture();
+  updateAudioHint();
 }
 
 async function copyFrom(id, button) {
@@ -659,6 +745,7 @@ function renderViewers() {
       el('span', 'tag' + (tone ? ' ' + tone : ''), label),
     );
     main.append(line, el('div', 'viewer-stats', statsLine(p.stats)));
+    if (p.info.mode === 'jpeg') main.append(el('div', 'viewer-stats warn-text', `Modo reserva porque ${p.info.reason || 'a conexão direta falhou'}. Ele vê menos FPS e sem som; pode tentar de novo pelo botão "Conexão direta".`));
     const kick = el('button', 'btn ghost sm', 'Remover');
     kick.type = 'button';
     if (kick.setAttribute) kick.setAttribute('aria-label', `Remover ${name}`);
@@ -731,6 +818,17 @@ if (!hostKey) {
   document.body.appendChild(box);
 } else {
   bindForm();
+  $('fps').max = String(MAX_FPS);
+  if (IS_FIREFOX) {
+    $('cursorField').classList.add('hidden'); // Firefox ignores the cursor option
+    $('browserNote').textContent = 'No Firefox: até 60 FPS e cerca de 5 Mbps (limites do próprio Firefox), e o som vem de uma entrada de áudio. '
+      + 'Para 144 FPS, mais qualidade e o som do PC junto com a tela, use Chrome ou Edge.';
+    $('browserNote').classList.remove('hidden');
+    const h264 = document.querySelector && document.querySelector('#codec option[value="H264"]');
+    if (h264) h264.textContent = 'H.264 (lento no Firefox)';
+  }
+  detectAutoCodec();
+  updateAudioHint();
   setLive(false);
   fillForm();
   renderViewers();

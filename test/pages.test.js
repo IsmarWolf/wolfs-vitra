@@ -113,7 +113,7 @@ test('backup mode: when the direct connection fails, the friend gets pictures th
   await host.click('btnStart');
   await host.until((st) => st.liveText === 'Compartilhando', 3000, 'host live');
 
-  // The viewer's fake WebRTC never connects; its timeout is 12 s.
+  // The viewer's fake WebRTC always ends 'failed', like a network with no direct path.
   const viewer = openPage('viewer', s.base, `#k=${s.config.key}`, 'rtcfail');
   t.after(() => viewer.close());
   await viewer.ready;
@@ -121,8 +121,10 @@ test('backup mode: when the direct connection fails, the friend gets pictures th
   const vs = await viewer.until((st) => st.canvasDraws > 3 && st.overlays.length === 0, 20000, 'backup frames drawn');
   assert.equal(vs.canvasHidden, false);
   assert.match(vs.title, /modo reserva/);
+  assert.equal(vs.rtcAttempts, 2, 'tries the direct connection twice before backup mode');
+  assert.match(vs.modeNote, /Modo reserva .*não conseguiram se ligar direto.*2 vezes/, 'viewer sees why');
   const hs = await host.until((st) => /modo reserva/.test(st.viewers[0] || ''), 3000, 'host lists backup viewer');
-  assert.ok(hs);
+  assert.match(hs.viewers[0], /Modo reserva porque .*não conseguiram se ligar direto/, 'host sees why');
   assert.ok(s.hub.stats.framesIn > 3, 'host sent JPEG frames');
 });
 

@@ -126,6 +126,7 @@
         <strong id="qualitySummary"></strong>
         <span class="small muted" id="uploadHint"></span>
       </div>
+      <p class="small warn-text hidden" id="browserNote"></p>
 
       <details class="disclosure" id="advanced">
         <summary>Ajustes avançados</summary>
@@ -154,12 +155,12 @@
             <div class="field"><label for="codec">Codec</label>
               <select id="codec">
                 <option value="auto">Automático</option>
-                <option value="H264">H.264 (leve, usa a placa de vídeo)</option>
+                <option value="H264">H.264 (leve no Chrome/Edge: usa a placa de vídeo)</option>
                 <option value="VP8">VP8</option>
                 <option value="VP9">VP9 (bom para texto)</option>
                 <option value="AV1">AV1 (eficiente, mais pesado)</option>
               </select></div>
-            <div class="field"><label for="cursor">Cursor do mouse</label>
+            <div class="field" id="cursorField"><label for="cursor">Cursor do mouse</label>
               <select id="cursor">
                 <option value="always">Sempre mostrar</option>
                 <option value="motion">Só quando mexer</option>
@@ -167,7 +168,7 @@
               </select></div>
           </div>
           <div class="field"><label class="check"><input type="checkbox" id="audio"> Compartilhar o som do PC</label>
-            <span class="small faint" id="recaptureHint">Som e cursor passam a valer quando você escolher a tela de novo.</span></div>
+            <span class="small faint" id="recaptureHint"></span></div>
 
           <div class="field" id="upnpField"><label class="check"><input type="checkbox" id="upnp"> Abrir a porta no roteador sozinho (UPnP)</label>
             <span class="small faint">Desligado por padrão. Só funciona se o roteador tiver UPnP ligado. O código de convite não precisa disso.</span></div>
@@ -182,7 +183,7 @@
           <details class="disclosure">
             <summary>Modo reserva</summary>
             <div class="inner">
-              <p class="small muted" style="margin-bottom:12px">Se a conexão direta falhar, o amigo recebe imagens pelo seu PC. Gasta mais internet e não tem som.</p>
+              <p class="small muted" style="margin-bottom:12px">Só entra sozinho quando a conexão direta com um amigo falha 2 vezes seguidas (firewall, rede de empresa, alguns 4G). Aí ele recebe imagens pelo seu PC: menos FPS, mais internet e sem som. A lista "Quem está assistindo" mostra o motivo, e o amigo pode tentar a conexão direta de novo.</p>
               <div class="field"><div class="field-head"><label for="jpegFps">FPS</label><output id="jpegFpsVal" for="jpegFps"></output></div><input type="range" id="jpegFps" min="1" max="30" step="1"></div>
               <div class="field"><div class="field-head"><label for="jpegQuality">Qualidade da imagem</label><output id="jpegQualityVal" for="jpegQuality"></output></div><input type="range" id="jpegQuality" min="0.1" max="0.95" step="0.05"></div>
               <div class="field"><label for="jpegMaxWidth">Largura máxima</label>

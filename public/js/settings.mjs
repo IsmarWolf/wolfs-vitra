@@ -150,3 +150,24 @@ export function estimateUploadMbps(s, viewers = 1) {
     : ({ source: 8000, '2160': 16000, '1440': 10000, '1080': 6000, '720': 3000, '540': 1800, '360': 1000 }[s.resolution]);
   return Math.round(kbps * viewers / 100) / 10;
 }
+
+// Chrome/Edge start the bandwidth estimate around 300 kbps and take ~15 s to reach HD.
+// x-google-start-bitrate (read from the remote description, ignored by other browsers)
+// lets them start higher. Added to every video codec of the answer.
+export function withStartBitrate(sdp, kbps) {
+  if (!kbps || kbps <= 0) return sdp;
+  const start = Math.round(Math.min(kbps, 8000));
+  const lines = sdp.split('\r\n');
+  let video = false;
+  const out = [];
+  const withFmtp = new Set(lines.map((l) => /^a=fmtp:(\d+) /.exec(l)).filter(Boolean).map((m) => m[1]));
+  for (const l of lines) {
+    if (l.startsWith('m=')) video = l.startsWith('m=video');
+    const fm = video && /^a=fmtp:(\d+) (.*)$/.exec(l);
+    if (fm && !/apt=/.test(fm[2]) && !/x-google-start-bitrate/.test(fm[2])) { out.push(`${l};x-google-start-bitrate=${start}`); continue; }
+    out.push(l);
+    const rm = video && /^a=rtpmap:(\d+) (VP8|VP9|H264|AV1)\//i.exec(l);
+    if (rm && !withFmtp.has(rm[1])) out.push(`a=fmtp:${rm[1]} x-google-start-bitrate=${start}`);
+  }
+  return out.join('\r\n');
+}

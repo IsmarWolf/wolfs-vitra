@@ -10,7 +10,10 @@
   var key = params.get('k') || '';
   var isServer = /^https?:$/.test(location.protocol) && !!key;
 
-  var RTC_TIMEOUT_MS = 12000;
+  var RTC_TIMEOUT_MS = 15000;
+  // Backup mode only after this many direct attempts in a row did not work.
+  var RTC_TRIES = 2;
+  var rtcFails = 0;
   var ws = null;
   var pc = null;
   var pendingCandidates = [];
@@ -222,21 +225,39 @@
       var s = p.connectionState;
       if (s === 'connected') {
         clearTimeout(rtcTimer);
+        rtcFails = 0;
+        p.wasConnected = true;
         showVideo();
         show(null);
         setPlaying(true);
       } else if (s === 'failed') {
-        onRtcFailed();
+        // 'disconnected' can still recover by itself; 'failed' cannot.
+        onRtcFailed(p.wasConnected ? 'dropped' : 'failed');
       }
     };
     pc = p;
     return p;
   }
 
-  function onRtcFailed() {
+  var REASONS = {
+    timeout: 'a conexão direta não conectou em ' + RTC_TIMEOUT_MS / 1000 + ' s',
+    failed: 'as duas redes não conseguiram se ligar direto (firewall, rede de empresa ou 4G)',
+    dropped: 'a conexão direta caiu e não voltou',
+    error: 'o navegador recusou a conexão direta',
+  };
+
+  function onRtcFailed(why) {
     closePc();
-    if (isServer) switchToJpeg();
-    else fail('A conexão direta falhou', 'As duas redes não conseguiram se conectar direto. Peça um novo convite ou tente pelo link, se o anfitrião tiver aberto a porta.');
+    if (isServer && mode === 'rtc') {
+      rtcFails++;
+      if (rtcFails < RTC_TRIES) {
+        // Try once more with a fresh offer before giving up on the direct path.
+        wait('Reconectando…', 'Motivo: ' + REASONS[why] + '. Tentando a conexão direta de novo (' + (rtcFails + 1) + 'ª tentativa).');
+        send({ t: 'want-offer' });
+        return;
+      }
+      switchToJpeg(REASONS[why] + ', ' + RTC_TRIES + ' vezes seguidas');
+    } else if (!isServer) fail('A conexão direta falhou', 'As duas redes não conseguiram se conectar direto. Peça um novo convite ou tente pelo link, se o anfitrião tiver aberto a porta.');
   }
 
   function handleSignal(data) {
@@ -245,7 +266,7 @@
       var p = newPc(function (c) { send({ t: 'signal', data: { candidate: c } }); });
       wait('Conectando…', 'Conexão direta com o PC do anfitrião.');
       rtcTimer = setTimeout(function () {
-        if (pc === p && p.connectionState !== 'connected') onRtcFailed();
+        if (pc === p && p.connectionState !== 'connected') onRtcFailed('timeout');
       }, RTC_TIMEOUT_MS);
       p.setRemoteDescription(data.sdp).then(function () {
         pendingCandidates.splice(0).forEach(function (c) { p.addIceCandidate(c).catch(function () {}); });
@@ -256,7 +277,7 @@
         send({ t: 'signal', data: { sdp: { type: p.localDescription.type, sdp: p.localDescription.sdp } } });
       }).catch(function (e) {
         console.warn(e);
-        onRtcFailed();
+        onRtcFailed('error');
       });
     } else if (data.candidate && pc) {
       if (pc.remoteDescription) pc.addIceCandidate(data.candidate).catch(function () {});
@@ -270,19 +291,26 @@
   var jpegFrames = 0;
   var jpegBytes = 0;
 
-  function switchToJpeg() {
+  // Backup mode: entered only after the direct connection failed RTC_TRIES times.
+  var jpegReason = '';
+  function switchToJpeg(reason) {
     closePc();
     mode = 'jpeg';
-    send({ t: 'mode', mode: 'jpeg' });
+    jpegReason = reason || jpegReason;
+    send({ t: 'mode', mode: 'jpeg', reason: jpegReason });
     showCanvas();
     $('btnMode').classList.remove('hidden');
-    wait('Usando o modo reserva…', 'A conexão direta não funcionou. A imagem vem pelo PC do anfitrião, sem som.');
+    wait('Usando o modo reserva…', 'Motivo: ' + jpegReason + '. A imagem agora vem pelo servidor do anfitrião: menos quadros por segundo e sem som. Use "Conexão direta" para tentar de novo.');
+    $('modeNote').textContent = 'Modo reserva (menos FPS, sem som): ' + jpegReason;
+    $('modeNote').classList.remove('hidden');
     setTitle();
-    setQuality(null, 'Modo reserva');
+    setQuality(null);
   }
 
   function switchToRtc() {
     mode = 'rtc';
+    rtcFails = 0;
+    $('modeNote').classList.add('hidden');
     $('btnMode').classList.add('hidden');
     send({ t: 'mode', mode: 'rtc' });
     wait('Conectando…', 'Tentando conexão direta de novo.');
@@ -354,13 +382,13 @@
         iceServers = m.iceServers || [];
         hostSettings = m.settings;
         setTitle();
-        if (mode === 'jpeg') send({ t: 'mode', mode: 'jpeg' });
+        if (mode === 'jpeg') send({ t: 'mode', mode: 'jpeg', reason: jpegReason });
         if (!m.hostOnline) wait('O anfitrião ainda não abriu a página de compartilhar.', 'Assim que ele abrir, a tela aparece aqui.');
         else if (!hostSettings || !hostSettings.live) wait('Aguardando o anfitrião escolher a tela…');
         else wait('Conectando…');
         break;
       case 'host-online':
-        if (mode === 'jpeg') send({ t: 'mode', mode: 'jpeg' });
+        if (mode === 'jpeg') send({ t: 'mode', mode: 'jpeg', reason: jpegReason });
         wait('Aguardando o anfitrião escolher a tela…');
         break;
       case 'host-offline':
@@ -374,7 +402,7 @@
       case 'settings':
         hostSettings = m.settings;
         setTitle();
-        if (hostSettings && hostSettings.live && mode === 'jpeg') send({ t: 'mode', mode: 'jpeg' });
+        if (hostSettings && hostSettings.live && mode === 'jpeg') send({ t: 'mode', mode: 'jpeg', reason: jpegReason });
         break;
       case 'signal': handleSignal(m.data); break;
       case 'error':

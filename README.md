@@ -26,6 +26,21 @@ Na primeira vez o Vitra baixa o `cloudflared` (programa oficial da Cloudflare) p
 - Sem túnel (só rede local, porta ou UPnP): `Vitra.exe --no-tunnel`.
 - Para gerar o exe: `node build/build-exe.js` (Node 25.5+), sai em `dist/Vitra.exe`.
 
+## Chrome, Edge ou Firefox?
+
+Os três compartilham a tela. Diferenças medidas neste PC (1080p com movimento):
+
+| | Chrome / Edge | Firefox |
+|---|---|---|
+| FPS máximo | 144 (se o monitor tiver) | 60 (limite do encoder do Firefox) |
+| Qualidade (bitrate) | até o que você escolher | ~5 Mbps (o Firefox segura sozinho) |
+| Codec no "Automático" | H.264 pela placa de vídeo | VP8 (o H.264 do Firefox é lento: 9-11 FPS) |
+| Som do PC | vai junto com a tela (marque "Compartilhar áudio do sistema") | não vai junto: use uma entrada de áudio ("Mixagem estéreo", cabo virtual ou microfone) |
+
+**Modo reserva:** só entra quando a conexão direta com um amigo falha 2 vezes seguidas.
+A imagem passa pelo seu PC (menos FPS, sem som). Os dois lados veem o motivo, e o amigo
+pode tentar a conexão direta de novo pelo botão "Conexão direta".
+
 ## Como funciona
 
 ```

@@ -186,7 +186,14 @@ class FakePC {
   }
   async addIceCandidate(c) { (this.candidates ||= []).push(c); }
   _maybeConnect() {
-    if (!this.localDescription || !this.remoteDescription || rtc.fail) return;
+    if (!this.localDescription || !this.remoteDescription) return;
+    rtc.attempts = (rtc.attempts || 0) + (rtc.fail ? 1 : 0);
+    setTimeout(() => {
+      if (this.connectionState === 'closed') return;
+      // Like a real browser when ICE finds no path: the connection ends up 'failed'.
+      if (rtc.fail) { this.connectionState = 'failed'; this._emit('connectionstatechange'); }
+    }, 50);
+    if (rtc.fail) return;
     setTimeout(() => {
       if (this.connectionState === 'closed') return;
       this.connectionState = 'connected';

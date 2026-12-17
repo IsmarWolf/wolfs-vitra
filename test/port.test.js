@@ -27,13 +27,18 @@ test('busy port by our own app: ALREADY_RUNNING', async () => {
   const busy = await listen(old, 0);
   const s = http.createServer();
   await assert.rejects(listenFree(s, busy), (e) => e.code === 'ALREADY_RUNNING' && e.port === busy);
-  // also when another program holds the first port and our app the next one
-  const other = http.createServer((q, r) => r.end('outro'));
-  await listen(other, busy - 1).then(async () => {
-    await assert.rejects(listenFree(http.createServer(), busy - 1), (e) => e.code === 'ALREADY_RUNNING' && e.port === busy);
-  }, () => {});
-  other.close();
   old.close();
+});
+
+test('another program on the first port and our app on the next: still ALREADY_RUNNING', async (t) => {
+  const tryListen = (srv, p) => new Promise((r) => { srv.once('error', () => r(false)); srv.listen(p, '0.0.0.0', () => r(true)); });
+  const other = http.createServer((q, r) => r.end('outro'));
+  const first = await listen(other, 0);
+  const ours = createServer({ port: 0, key: 'chave-teste', hostKey: 'hk', maxViewers: 1, iceServers: [] }).server;
+  if (!(await tryListen(ours, first + 1))) { other.close(); return t.skip('the next port was taken'); }
+  await assert.rejects(listenFree(http.createServer(), first), (e) => e.code === 'ALREADY_RUNNING' && e.port === first + 1);
+  ours.close();
+  other.close();
 });
 
 test('savePort keeps other options', () => {

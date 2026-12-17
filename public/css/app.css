@@ -191,6 +191,7 @@ body.watch { background: #000; overflow: hidden; }
 .hud-chip .dot { background: var(--faint); }
 .hud-chip.live .dot { background: var(--live); }
 .hud-chip.q { font-variant-numeric: tabular-nums; color: var(--muted); }
+.hud-chip.warn { color: var(--warn); white-space: normal; height: auto; min-height: 30px; padding: 5px 12px; }
 .hud-chip.q.good { color: var(--ok); } .hud-chip.q.fair { color: var(--warn); } .hud-chip.q.poor { color: var(--bad); }
 
 .controls { position: absolute; z-index: 5; left: 50%; bottom: max(16px, env(safe-area-inset-bottom)); transform: translateX(-50%); display: flex; gap: 2px; padding: 5px; border-radius: 16px; background: rgba(20, 21, 24, .8); border: 1px solid rgba(255,255,255,.08); backdrop-filter: blur(12px); transition: opacity .25s, transform .25s; }
@@ -229,3 +230,4 @@ body.watch { background: #000; overflow: hidden; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 }
+.warn-text { color: var(--warn); }

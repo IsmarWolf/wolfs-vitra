@@ -37,6 +37,15 @@ function safeEqual(a, b) {
 }
 
 // Requests that came through a proxy or tunnel are never treated as local.
+// The viewer's real address. Through the Cloudflare tunnel every request arrives from
+// 127.0.0.1, so use the address the tunnel forwards (trusted only from loopback).
+function clientAddr(req) {
+  const remote = req.socket.remoteAddress;
+  if (!net.isLoopback(remote)) return remote;
+  const fwd = req.headers['cf-connecting-ip'] || String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+  return fwd || remote;
+}
+
 function isLocalRequest(req) {
   const h = req.headers;
   return net.isLoopback(req.socket.remoteAddress) && !h['x-forwarded-for'] && !h.forwarded && !h['cf-connecting-ip'];
@@ -178,7 +187,7 @@ function createServer(config, state = {}) {
     socket.on('error', () => {});
     const url = new URL(req.url, 'http://x');
     if (url.pathname !== '/ws') return socket.destroy();
-    const ip = net.cleanAddr(req.socket.remoteAddress);
+    const ip = net.cleanAddr(clientAddr(req));
     const role = url.searchParams.get('role');
 
     if (role === 'host') {
@@ -202,7 +211,7 @@ function createServer(config, state = {}) {
       }
       hub.attachViewer(conn, {
         name: url.searchParams.get('name') || '',
-        addr: req.socket.remoteAddress,
+        addr: clientAddr(req),
         localAddr: req.socket.localAddress,
       });
       return;
@@ -302,7 +311,7 @@ async function main() {
     if (state.portNote) console.log('  ' + state.portNote);
     console.log('');
     console.log('  Vitra rodando.');
-    console.log(`  Abra no seu PC (Chrome ou Edge): ${hostUrl}`);
+    console.log(`  Abra no seu PC (Chrome, Edge ou Firefox): ${hostUrl}`);
     console.log('  Os links para o seu amigo aparecem nessa página.');
     console.log('  Para parar: feche esta janela ou aperte Ctrl+C.');
     console.log('');
@@ -424,4 +433,4 @@ async function listenFree(server, port, tries = 20, host = '0.0.0.0') {
 
 if (require.main === module) main();
 
-module.exports = { createServer, AuthGuard, isLocalRequest, buildStandaloneViewer, listenFree, main };
+module.exports = { createServer, AuthGuard, isLocalRequest, clientAddr, buildStandaloneViewer, listenFree, main };

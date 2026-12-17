@@ -124,3 +124,16 @@ test('invite codes: clear errors for wrong or broken codes', async () => {
   const code = await Invite.encodeOffer(SAMPLE_SDP);
   await assert.rejects(Invite.decode(code.slice(0, code.length / 2)), /incompleto|corrompido|JSON/);
 });
+
+test('start bitrate hint goes on every video codec, not on RTX or audio', async () => {
+  const { withStartBitrate } = await import('../public/js/settings.mjs');
+  const sdp = ['v=0', 'm=audio 9 UDP/TLS/RTP/SAVPF 111', 'a=rtpmap:111 opus/48000/2', 'a=fmtp:111 minptime=10',
+    'm=video 9 UDP/TLS/RTP/SAVPF 96 97 98', 'a=rtpmap:96 VP8/90000', 'a=rtpmap:97 rtx/90000', 'a=fmtp:97 apt=96',
+    'a=rtpmap:98 H264/90000', 'a=fmtp:98 packetization-mode=1', ''].join('\r\n');
+  const out = withStartBitrate(sdp, 15000);
+  assert.match(out, /a=fmtp:96 x-google-start-bitrate=8000\r\n/);
+  assert.match(out, /a=fmtp:98 packetization-mode=1;x-google-start-bitrate=8000/);
+  assert.match(out, /a=fmtp:97 apt=96\r\n/);
+  assert.match(out, /a=fmtp:111 minptime=10\r\n/);
+  assert.equal(withStartBitrate(sdp, 0), sdp);
+});

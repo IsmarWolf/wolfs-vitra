@@ -16,3 +16,13 @@ test('requests through the tunnel are never local, even from 127.0.0.1', () => {
   assert.equal(isLocalRequest(req({ 'cf-connecting-ip': '1.2.3.4' })), false);
   assert.equal(isLocalRequest(req({ 'x-forwarded-for': '1.2.3.4' })), false);
 });
+
+test('a viewer through the tunnel keeps their real address (not "rede local")', () => {
+  const { clientAddr } = require('../server');
+  const req = (remoteAddress, headers = {}) => ({ socket: { remoteAddress }, headers });
+  assert.equal(clientAddr(req('127.0.0.1', { 'cf-connecting-ip': '200.1.2.3' })), '200.1.2.3');
+  assert.equal(clientAddr(req('127.0.0.1', { 'x-forwarded-for': '200.1.2.3, 10.0.0.1' })), '200.1.2.3');
+  assert.equal(clientAddr(req('127.0.0.1')), '127.0.0.1');
+  // Someone on the network cannot fake the header.
+  assert.equal(clientAddr(req('192.168.0.5', { 'cf-connecting-ip': '8.8.8.8' })), '192.168.0.5');
+});

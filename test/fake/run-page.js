@@ -57,6 +57,8 @@ function snapshot() {
     videoHidden: hidden('video'),
     canvasHidden: hidden('canvas'),
     canvasDraws: $('canvas').draws || 0,
+    modeNote: hidden('modeNote') ? '' : $('modeNote').textContent,
+    rtcAttempts: rtc.attempts || 0,
     answerOut: $('answerOut').value,
     soundButton: !hidden('btnSound'),
     statsHidden: hidden('stats'),
