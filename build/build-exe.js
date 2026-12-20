@@ -26,6 +26,11 @@ const assets = {};
   }
 })(path.join(root, 'public'));
 
+// The sound helper (native/vitra-audio.exe) goes in too; the server copies it out when needed.
+const helper = path.join(root, 'native', 'vitra-audio.exe');
+if (fs.existsSync(helper)) assets['native/vitra-audio.exe'] = helper;
+else console.warn('Aviso: native/vitra-audio.exe não existe; o exe sai sem "ignorar sons de programas". Rode node build/build-audio.js.');
+
 const exe = path.join(dist, process.platform === 'win32' ? 'Vitra.exe' : 'vitra');
 fs.writeFileSync(path.join(dist, 'sea-config.json'), JSON.stringify({
   main: path.join(dist, 'vitra.js'), output: exe, assets, disableExperimentalSEAWarning: true,

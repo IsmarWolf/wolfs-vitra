@@ -27,6 +27,7 @@ function openPage(page, origin, hash, flags = '') {
     ready,
     state: () => call({ cmd: 'state' }),
     click: (id) => call({ cmd: 'click', id }),
+    toggleApp: (name, value) => call({ cmd: 'toggleApp', name, value }),
     set: (id, prop, value, event) => call({ cmd: 'set', id, prop, value, event }),
     // Polls until pred(state) is true.
     async until(pred, ms = 5000, what = 'condition') {
@@ -227,4 +228,62 @@ test('interface: invite-code page explains mistakes in place', async (t) => {
   await viewer.click('btnMakeAnswer');
   vs = await viewer.until((st) => st.offerErr && !/Cole o código de convite primeiro/.test(st.offerErr), 3000, 'decode error');
   assert.ok(!vs.log.some((l) => l.startsWith('alert')), 'no alert boxes');
+});
+
+test('ignore Discord: the host ticks it, the sound comes from Vitra.exe without it', async (t) => {
+  const { AudioService } = require('../lib/audio');
+  const fakeApps = [{ name: 'Discord.exe', pid: 100, pids: [100], playing: true }, { name: 'Spotify.exe', pid: 200, pids: [200], playing: true }];
+  const old = process.env.FAKE_APPS;
+  process.env.FAKE_APPS = JSON.stringify(fakeApps);
+  t.after(() => { if (old === undefined) delete process.env.FAKE_APPS; else process.env.FAKE_APPS = old; });
+  const state = {
+    audio: new AudioService({
+      helper: { cmd: process.execPath, args: [path.join(__dirname, 'fake', 'vitra-audio-fake.js')] },
+      platform: 'win32', release: '10.0.19045', replanMs: 200,
+    }),
+  };
+  const s = await startServer({}, state);
+  t.after(() => s.close());
+  const host = openPage('host', s.base, `#h=${s.config.hostKey}`);
+  t.after(() => host.close());
+  await host.ready;
+
+  let hs = await host.until((st) => st.appRows.length >= 2, 4000, 'program list');
+  assert.match(hs.appsStatus, /tocando som agora/);
+  assert.match(hs.appRows[0], /Discord \| tocando \| sugerido/);
+  assert.match(hs.appRows[1], /Spotify \| tocando/);
+  assert.equal(hs.audioChecked, false);
+
+  // Ticking Discord saves it and turns sound on.
+  await host.toggleApp('discord.exe', true);
+  hs = await host.until((st) => st.audioChecked, 3000, 'sound turned on');
+  assert.deepEqual(state.ignoreApps, ['discord.exe']);
+
+  // Sharing: the screen picker brings no browser sound; the page adds the Vitra.exe sound.
+  await host.click('btnStart');
+  hs = await host.until((st) => st.liveText === 'Compartilhando' && st.audio.frames > 0, 4000, 'native sound flowing');
+  assert.ok(hs.log.some((l) => /^getDisplayMedia /.test(l) && !/ audio$/.test(l)), 'picker asked without sound');
+  assert.equal(hs.audio.contexts, 1);
+  assert.match(hs.captureInfo, /com som \(sem 1 programa\)/);
+  assert.match(hs.audioHint, /sem: Discord/);
+  assert.equal(state.audio.active !== null, true, 'helper running');
+
+  // A friend joins and gets video and sound.
+  const viewer = openPage('viewer', s.base, `#k=${s.config.key}`);
+  t.after(() => viewer.close());
+  await viewer.ready;
+  await viewer.click('btnJoin');
+  hs = await host.until((st) => st.peers.some((p) => p.state === 'connected'), 4000, 'friend connected');
+  assert.deepEqual(hs.peers.find((p) => p.state === 'connected').tracks.sort(), ['audio', 'video']);
+
+  // Unticking it while live goes back to the browser's own sound (new screen pick in Chrome/Edge).
+  await host.toggleApp('discord.exe', false);
+  hs = await host.until((st) => st.audio.closed === 1, 3000, 'native sound stopped');
+  assert.deepEqual(state.ignoreApps, []);
+  hs = await host.until((st) => st.log.filter((l) => /^getDisplayMedia .* audio$/.test(l)).length === 1, 3000, 'picker with sound');
+  assert.match(hs.captureInfo, /, com som$/, 'browser sound now');
+
+  await host.click('btnStop');
+  await sleep(300);
+  assert.equal(state.audio.active, null, 'helper stopped with the share');
 });

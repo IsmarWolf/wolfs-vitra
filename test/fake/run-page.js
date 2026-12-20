@@ -9,7 +9,7 @@ const env = require('./env');
 
 const [, , page, origin, hash, flags] = process.argv;
 const PUB = path.join(__dirname, '..', '..', 'public');
-const { document, log, rtc } = env.install({
+const { document, log, rtc, audio } = env.install({
   htmlPath: path.join(PUB, page === 'host' ? 'host.html' : 'index.html'), origin, hash,
 });
 if (flags && flags.includes('rtcfail')) rtc.fail = true;
@@ -40,6 +40,13 @@ function snapshot() {
       summary: $('qualitySummary').textContent,
       uploadHint: $('uploadHint').textContent,
       toasts: $('toasts').children.map((t) => t.textContent),
+      appRows: $('appsList').children.map((r) => textTree(r)),
+      appsStatus: $('appsStatus').textContent,
+      appsHint: $('appsHint').textContent,
+      audio: { ...audio, tracks: audio.tracks.length },
+      audioHint: $('recaptureHint').textContent,
+      audioChecked: $('audio').checked,
+      senderKinds: rtc.peers.map((p) => p.transceivers.map((t) => t.sender.track.kind)),
       answerErr: $('answerErr').textContent,
       title: document.title,
       peers: rtc.peers.map((p) => ({ state: p.connectionState, params: p.paramsSet.length, lastParams: p.paramsSet[p.paramsSet.length - 1], codecs: (p.transceivers[0] && p.transceivers[0].codecs || []).map((c) => c.mimeType), tracks: p.transceivers.map((t) => t.sender.track.kind) })),
@@ -75,7 +82,13 @@ process.on('message', async (m) => {
     const el = m.id ? document.getElementById(m.id) : null;
     if (m.cmd === 'click') el.dispatch('click');
     else if (m.cmd === 'set') { el[m.prop] = m.value; el.dispatch(m.event || 'change'); }
-    else if (m.cmd === 'copyButton') document.querySelectorAll('[data-copy]').find((b) => b.dataset.copy === m.target).click();
+    else if (m.cmd === 'toggleApp') {
+      // Checkbox of one row in "Sons que o amigo não ouve" (rows are made by the script, no id lookup).
+      const row = document.getElementById('appsList').children.find((r) => r.children[0].children[0].id === 'app-' + m.name);
+      const box = row.children[0].children[0];
+      box.checked = m.value;
+      box.dispatch('change');
+    } else if (m.cmd === 'copyButton') document.querySelectorAll('[data-copy]').find((b) => b.dataset.copy === m.target).click();
     process.send({ seq: m.seq, ok: true, state: snapshot() });
   } catch (e) {
     process.send({ seq: m.seq, ok: false, error: e.stack });

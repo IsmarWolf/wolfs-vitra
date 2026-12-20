@@ -120,12 +120,36 @@ class FakeTrack {
 
 class FakeStream {
   constructor(tracks = []) { this.tracks = tracks; }
+  addTrack(t) { if (!this.tracks.includes(t)) this.tracks.push(t); }
+  removeTrack(t) { this.tracks = this.tracks.filter((x) => x !== t); }
   getTracks() { return this.tracks; }
   getVideoTracks() { return this.tracks.filter((t) => t.kind === 'video'); }
   getAudioTracks() { return this.tracks.filter((t) => t.kind === 'audio'); }
 }
 
 const rtc = { fail: false, peers: [] };
+// Sound made by the page itself (Vitra.exe sound): contexts opened, PCM frames received.
+const audio = { contexts: 0, closed: 0, frames: 0, tracks: [] };
+
+class FakeAudioContext {
+  constructor(opts) {
+    this.opts = opts;
+    this.state = 'running';
+    audio.contexts++;
+    this.audioWorklet = { addModule: async (url) => { audio.moduleUrl = url; } };
+  }
+  createMediaStreamDestination() {
+    const track = new FakeTrack('audio');
+    audio.tracks.push(track);
+    return { stream: new FakeStream([track]) };
+  }
+  async resume() {}
+  async close() { audio.closed++; }
+}
+class FakeAudioWorkletNode {
+  constructor(ctx, name) { this.name = name; this.port = { postMessage: (pcm) => { audio.frames += pcm.length >> 1; } }; }
+  connect() {}
+}
 
 class FakePC {
   constructor(cfg) {
@@ -251,7 +275,7 @@ function install({ htmlPath, origin, hash }) {
     value: {
       mediaDevices: {
         getDisplayMedia: async (opts) => {
-          log.push('getDisplayMedia ' + JSON.stringify(opts.video.frameRate));
+          log.push('getDisplayMedia ' + JSON.stringify(opts.video.frameRate) + (opts.audio ? ' audio' : ''));
           const tracks = [new FakeTrack('video')];
           if (opts.audio) tracks.push(new FakeTrack('audio'));
           return new FakeStream(tracks);
@@ -263,12 +287,14 @@ function install({ htmlPath, origin, hash }) {
   g.RTCPeerConnection = FakePC;
   g.RTCRtpSender = { getCapabilities: () => ({ codecs: [{ mimeType: 'video/VP8' }, { mimeType: 'video/H264' }, { mimeType: 'video/rtx' }] }) };
   g.MediaStream = FakeStream;
+  g.AudioContext = FakeAudioContext;
+  g.AudioWorkletNode = FakeAudioWorkletNode;
   g.MediaStreamTrackProcessor = FakeProcessor;
   g.OffscreenCanvas = FakeOffscreenCanvas;
   g.createImageBitmap = async (blob) => ({ width: 960, height: 540, close() {}, size: blob.size });
   const realFetch = g.fetch;
   g.fetch = (url, opts) => realFetch(new URL(url, origin), opts);
-  return { document, log, rtc };
+  return { document, log, rtc, audio };
 }
 
-module.exports = { install, FakeTrack, FakeStream, log, rtc, focused };
+module.exports = { install, FakeTrack, FakeStream, log, rtc, audio, focused };

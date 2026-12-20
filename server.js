@@ -12,7 +12,8 @@ const { execFile, exec } = require('child_process');
 
 const { handleUpgrade } = require('./lib/ws');
 const { Hub } = require('./lib/hub');
-const { loadConfig, savePort } = require('./lib/config');
+const { loadConfig, savePort, saveIgnoreApps } = require('./lib/config');
+const { AudioService, findHelper, sanitizeIgnore } = require('./lib/audio');
 const net = require('./lib/netinfo');
 const upnp = require('./lib/upnp');
 const tunnel = require('./lib/tunnel');
@@ -90,6 +91,12 @@ function buildStandaloneViewer() {
 function createServer(config, state = {}) {
   const hub = new Hub(config);
   const guard = new AuthGuard();
+  state.ignoreApps = sanitizeIgnore(state.ignoreApps || config.ignoreApps);
+  // Sound without some programs (Windows only; the helper is looked up the first time it is needed).
+  const audio = state.audio = state.audio || new AudioService({
+    helper: () => findHelper({ appDir: APP_DIR, binDir: tunnel.binDir(), sea }),
+    log: (m) => console.log('  ' + m),
+  });
   state.netStatus = state.netStatus || { lan: [], publicIp: null, upnp: 'off', cgnat: false, notes: [] };
 
   function send(res, status, body, type = 'text/plain; charset=utf-8', extra = {}) {
@@ -103,6 +110,8 @@ function createServer(config, state = {}) {
   function serveFile(res, rel, extra = {}) {
     const full = path.normalize(path.join(PUBLIC_DIR, rel));
     if (!full.startsWith(PUBLIC_DIR + path.sep)) return send(res, 403, 'Proibido');
+    // The sound helper is embedded next to the pages in Vitra.exe, but it is not a page.
+    if (path.relative(PUBLIC_DIR, full).split(path.sep)[0] === 'native') return send(res, 404, 'Não encontrado');
     let data;
     try {
       data = readPublic(path.relative(PUBLIC_DIR, full));
@@ -127,8 +136,65 @@ function createServer(config, state = {}) {
       cgnat: state.netStatus.cgnat,
       notes: state.netStatus.notes,
       iceServers: config.iceServers,
+      audioNative: audio.support(),
+      ignoreApps: state.ignoreApps,
       ...hub.publicState(),
     };
+  }
+
+  // /api/audio/apps    programs with sound now + the ignored list
+  // /api/audio/ignore  ?set=a.exe,b.exe saves the ignored programs (also applies to a running stream)
+  // /api/audio/stream  raw PCM (s16le 48000 Hz stereo) of the PC sound without the ignored programs
+  async function audioApi(req, res, p, url) {
+    const json = (o, status = 200) => send(res, status, JSON.stringify(o), 'application/json');
+    if (p === '/api/audio/apps') {
+      const sup = audio.support();
+      if (!sup.supported) return json({ ...sup, apps: [], ignore: state.ignoreApps });
+      try {
+        return json({ ...sup, apps: await audio.listApps(), ignore: state.ignoreApps });
+      } catch (e) {
+        return json({ supported: true, reason: e.message, apps: [], ignore: state.ignoreApps });
+      }
+    }
+    if (p === '/api/audio/ignore') {
+      const raw = url.searchParams.get('set') || '';
+      try {
+        // Kept in config.json, so the choice is still there next time (tests run without a file).
+        state.ignoreApps = config.configFile ? saveIgnoreApps(config.configFile, raw.split(',')) : sanitizeIgnore(raw.split(','));
+      } catch (e) {
+        return send(res, 500, 'Não deu para salvar: ' + e.message);
+      }
+      if (audio.active) audio.active.refresh();
+      return json({ ignore: state.ignoreApps });
+    }
+    if (p === '/api/audio/stream') {
+      let handle = null;
+      let ended = false;
+      const stop = () => { ended = true; if (handle) handle.close(); };
+      const head = () => {
+        if (res.headersSent) return;
+        res.writeHead(200, {
+          'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
+          'X-Audio-Format': 's16le;48000;2',
+        });
+        res.flushHeaders();
+      };
+      res.on('close', stop);
+      try {
+        handle = await audio.open({
+          getIgnore: () => state.ignoreApps,
+          onChunk: (d) => { head(); if (!res.writableEnded) res.write(d); },
+          onEnd: () => { head(); if (!res.writableEnded) res.end(); },
+        });
+      } catch (e) {
+        if (!res.headersSent) send(res, 503, e.message);
+        return;
+      }
+      if (ended) return handle.close();
+      head();
+      return;
+    }
+    return send(res, 404, 'Não encontrado');
   }
 
   const server = http.createServer((req, res) => {
@@ -174,6 +240,10 @@ function createServer(config, state = {}) {
       }
       state.savedPort = n;
       return send(res, 200, JSON.stringify(info()), 'application/json');
+    }
+    if (p.startsWith('/api/audio/')) {
+      if (!isLocalRequest(req) || !safeEqual(req.headers['x-host-key'], config.hostKey)) return send(res, 403, 'Proibido');
+      return audioApi(req, res, p, url);
     }
     if (p === '/api/info') {
       if (!isLocalRequest(req) || !safeEqual(req.headers['x-host-key'], config.hostKey)) return send(res, 403, 'Proibido');

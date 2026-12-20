@@ -119,6 +119,25 @@
       </details>
     </section>
 
+    <section id="appsCard" class="card" aria-labelledby="hApps">
+      <div class="card-head"><h2 id="hApps">Sons que o amigo não ouve</h2></div>
+      <p class="lead small">Marque os programas cujo som <b>não</b> deve ir para quem assiste. Para o Discord: assim seu amigo não ouve a própria voz de volta.</p>
+      <p id="appsStatus" class="small muted" role="status" aria-live="polite"></p>
+      <div id="appsList" class="apps-list"></div>
+      <button id="btnAppsRefresh" type="button" class="btn ghost sm hidden">Atualizar lista</button>
+      <p class="small faint" id="appsHint"></p>
+      <details class="disclosure">
+        <summary>E as abas do navegador?</summary>
+        <div class="inner">
+          <p class="small muted" style="margin-bottom:8px">Todas as abas de um navegador são o mesmo programa para o Windows. Por isso não dá para ignorar uma aba sozinha: ou o Chrome inteiro entra na lista, ou nada.</p>
+          <ul class="small muted tips">
+            <li>Use o <b>Discord do aplicativo de desktop</b> e marque ele aqui: é o jeito mais certo.</li>
+            <li>Para esconder o som de uma aba (o Discord na web, por exemplo), deixe esta lista sem marcar, compartilhe <b>só a aba que você quer mostrar</b> e marque a opção de áudio da aba na janela de escolha. As outras abas ficam de fora (Chrome e Edge).</li>
+          </ul>
+        </div>
+      </details>
+    </section>
+
     <section class="card" aria-labelledby="hQuality">
       <div class="card-head"><h2 id="hQuality">Qualidade</h2></div>
       <div id="presets" class="segmented" role="group" aria-label="Predefinições de qualidade"></div>
