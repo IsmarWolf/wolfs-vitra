@@ -1,0 +1,57 @@
+# Builds Vitra.exe on Windows from main, runs it, and publishes it as a pre-release.
+name: release
+on:
+  push:
+    branches: [claude/vigilant-dijkstra-ycxmjx]
+    paths: [.github/workflows/release.yml]
+  workflow_dispatch:
+permissions:
+  contents: write
+env:
+  TAG: v1.4.0
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: main }
+      - uses: actions/setup-node@v4
+        with: { node-version: 26 }
+      - run: npm test
+      - name: Compile the sound helper from source
+        run: node build/build-audio.js
+      - run: node build/build-exe.js
+      - name: Run Vitra.exe and check that it works
+        shell: bash
+        run: |
+          mkdir run && cp dist/Vitra.exe run/ && cd run
+          ./Vitra.exe --no-tunnel --no-open --no-stun --port 8791 > run.log 2>&1 &
+          pid=$!
+          for i in $(seq 30); do grep -q 'host#h=' run.log && break; sleep 2; done
+          cat run.log
+          H=$(grep -o 'host#h=[a-z0-9]*' run.log | head -1 | cut -d= -f2)
+          B=http://127.0.0.1:8791
+          for p in /host / /js/host.mjs /js/native-audio.mjs; do curl -sSf -o /dev/null -w "$p %{http_code}\n" $B$p; done
+          curl -sSf -H "X-Host-Key: $H" $B/api/info | tee info.json; echo
+          grep -q '"supported":true' info.json
+          curl -sSf -H "X-Host-Key: $H" $B/api/audio/apps | tee apps.json; echo
+          grep -q '"supported":true' apps.json
+          echo "--- helper"; ../native/vitra-audio.exe --list
+          echo "--- stream (the runner may have no sound device)"
+          curl -s -m 6 -H "X-Host-Key: $H" -o stream.bin -w 'HTTP %{http_code}, %{size_download} bytes\n' $B/api/audio/stream || true
+          cat run.log
+          kill $pid || true
+      - uses: actions/upload-artifact@v4
+        with: { name: Vitra.exe, path: dist/Vitra.exe }
+      - name: Publish the pre-release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > notes.md <<'NOTES'
+          Novo: **Sons que o amigo não ouve**. Marque o Discord (ou outro programa) e o som dele não vai para quem assiste.
+          Precisa do Windows 10 versão 2004 ou mais novo.
+
+          Pré-lançamento: o exe foi montado e aberto num Windows automático, mas a captura de som ainda não foi testada num PC de verdade.
+          NOTES
+          gh release create "$TAG" dist/Vitra.exe --target "$(git rev-parse HEAD)" --title "Vitra 1.4.0" --notes-file notes.md --prerelease
