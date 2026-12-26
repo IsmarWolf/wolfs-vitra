@@ -4,6 +4,7 @@ import {
   trackConstraints, contentHint, mergeSenderParameters, orderCodecs, diffSettings,
   estimateUploadMbps, withStartBitrate,
 } from './settings.mjs';
+import { NativeAudio, buildRows, appLabel } from './native-audio.mjs';
 
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => {
@@ -58,6 +59,13 @@ function detectAutoCodec() {
 }
 const codecToUse = () => (settings.codec === 'auto' ? autoCodec : settings.codec);
 let stream = null;
+// Sound from Vitra.exe (needs Windows 10 2004+): lets some programs be left out of the sound.
+// Used when sound is on and either programs are ignored, or the browser (Firefox) cannot give the PC sound.
+let nativeInfo = { supported: false, reason: 'Procurando…' };
+let ignoreApps = [];
+const nativeAudio = new NativeAudio({ hostKey, onEnd: (err) => nativeEnded(err) });
+const wantNative = () => nativeInfo.supported && settings.audio && (IS_FIREFOX || ignoreApps.length > 0);
+const stopTracks = (st) => st.getTracks().forEach((t) => { if (!nativeAudio.active || t !== nativeAudio.track) t.stop(); });
 let ws = null;
 let iceServers = [];
 let jpegViewers = 0;
@@ -134,14 +142,14 @@ function onServerMessage(m) {
 async function startCapture() {
   let s;
   try {
-    s = await navigator.mediaDevices.getDisplayMedia(displayMediaOptions(settings));
+    s = await navigator.mediaDevices.getDisplayMedia(displayMediaOptions(settings, { browserAudio: !wantNative() }));
   } catch (e) {
     if (e.name === 'NotAllowedError') toast('Nenhuma tela foi escolhida.');
     else toast('Não foi possível capturar a tela: ' + e.message, 'bad');
     return;
   }
-  if (settings.audio && !s.getAudioTracks().length && IS_FIREFOX) {
-    const a = await micAudio();
+  if (settings.audio && !s.getAudioTracks().length && (IS_FIREFOX || wantNative())) {
+    const a = await extraAudioTrack();
     if (a) s.addTrack(a);
   }
   const hadAudio = stream ? stream.getAudioTracks().length > 0 : null;
@@ -157,9 +165,9 @@ async function startCapture() {
   if (old && hadAudio === hasAudio) {
     // Same kind of tracks: swap without reconnecting anyone.
     for (const p of peers.values()) await swapTracks(p);
-    old.getTracks().forEach((t) => t.stop());
+    stopTracks(old);
   } else {
-    if (old) old.getTracks().forEach((t) => t.stop());
+    if (old) stopTracks(old);
     for (const id of peers.keys()) {
       const p = peers.get(id);
       if (p.kind === 'ws' && p.info.mode !== 'jpeg') startPeer(id);
@@ -187,28 +195,77 @@ async function micAudio() {
   }
 }
 
-// Turns sound on/off while live. Firefox: add/remove the audio input, no new screen
-// picker. Chrome/Edge: the sound comes with the screen, so the picker opens again.
-async function setAudioLive(on) {
-  if (!IS_FIREFOX) return startCapture();
-  const old = stream.getAudioTracks();
-  const add = on && !old.length ? await micAudio() : null;
-  if (on && !old.length && !add) { updateAudioHint(); return; }
-  old.forEach((t) => { if (!on) { stream.removeTrack(t); t.stop(); } });
-  if (add) stream.addTrack(add);
+// Sound that does not come with the screen picker: from Vitra.exe (some programs left out, or
+// Firefox), else in Firefox from an audio input. Returns a track or null.
+async function extraAudioTrack() {
+  if (wantNative()) {
+    try {
+      const t = await nativeAudio.start();
+      const n = ignoreApps.length;
+      toast(n ? `Som do PC sem ${n === 1 ? appLabel(ignoreApps[0]) : n + ' programas'}.` : 'Som do PC ligado.', 'ok');
+      return t;
+    } catch (e) {
+      toast('O som sem os programas ignorados não funcionou: ' + e.message, 'warn');
+      if (!IS_FIREFOX) return null;
+    }
+  }
+  return IS_FIREFOX ? micAudio() : null;
+}
+
+// The native sound stopped by itself (helper closed, stream cut).
+function nativeEnded(err) {
+  toast('O som do PC parou' + (err ? ` (${err})` : '') + '. Desligue e ligue "Compartilhar o som do PC" para tentar de novo.', 'warn');
+  if (stream) {
+    stream.getAudioTracks().forEach((t) => stream.removeTrack(t));
+    reconnectPeers();
+    updateCaptureInfo();
+  }
+  updateAudioHint();
+}
+
+// Renegotiates every connection (a track was added or removed).
+function reconnectPeers() {
   for (const [id, p] of peers) {
     if (p.kind === 'ws' && p.info.mode !== 'jpeg') startPeer(id);
     else if (p.kind === 'code') closePeer(id);
   }
+}
+
+// Changes the sound while live without choosing the screen again (Vitra.exe sound, or the Firefox input).
+async function swapAudioSource(on) {
+  const old = stream.getAudioTracks();
+  old.forEach((t) => { stream.removeTrack(t); if (t !== nativeAudio.track) t.stop(); });
+  if (!on || !wantNative()) nativeAudio.stop();
+  const add = on ? await extraAudioTrack() : null;
+  if (add) stream.addTrack(add);
+  if (old.length || add) reconnectPeers();
   updateCaptureInfo();
   updateAudioHint();
+}
+
+// Turns sound on/off (or changes where it comes from) while live. Vitra.exe sound and Firefox:
+// swap the track, no new screen picker. Chrome/Edge with the browser's own sound: it comes with
+// the screen, so the picker opens again.
+async function setAudioLive(on) {
+  if (IS_FIREFOX || (on && wantNative())) return swapAudioSource(on);
+  if (nativeAudio.active) {
+    await swapAudioSource(false); // drop the Vitra.exe sound first
+    if (!on) return undefined;
+  }
+  return startCapture();
 }
 
 function updateAudioHint() {
   const hint = $('recaptureHint');
   const has = stream && stream.getAudioTracks().length > 0;
   hint.classList.remove('warn-text');
-  if (IS_FIREFOX) {
+  if (nativeAudio.active && has) {
+    hint.textContent = ignoreApps.length
+      ? `O Vitra manda o som do PC sem: ${ignoreApps.map(appLabel).join(', ')}. Não importa qual tela você escolheu.`
+      : 'O Vitra manda o som do PC inteiro, sem precisar de Mixagem estéreo.';
+  } else if (IS_FIREFOX && nativeInfo.supported) {
+    hint.textContent = 'Ao ligar, o Vitra pega o som do PC sozinho (não precisa de Mixagem estéreo) e deixa de fora os programas marcados em "Sons que o amigo não ouve".';
+  } else if (IS_FIREFOX) {
     hint.textContent = 'O Firefox não captura o som do PC junto com a tela. Ao ligar, ele pergunta qual entrada de som usar. '
       + 'Para mandar o som do PC escolha "Mixagem estéreo". Se ela não aparecer, ative no Windows: Configurações > Sistema > Som > '
       + 'Mais configurações de som > Gravação > clique com o botão direito > Mostrar dispositivos desabilitados > Mixagem estéreo > Habilitar. '
@@ -226,6 +283,7 @@ function updateAudioHint() {
 function stopCapture() {
   stopJpegTrack();
   if (stream) stream.getTracks().forEach((t) => t.stop());
+  nativeAudio.stop();
   stream = null;
   $('preview').srcObject = null;
   for (const [id, p] of peers) {
@@ -273,7 +331,7 @@ function updateCaptureInfo() {
   if (!stream) { $('captureInfo').textContent = 'Nada sendo compartilhado.'; return; }
   const st = stream.getVideoTracks()[0].getSettings();
   const kind = { monitor: 'Tela inteira', window: 'Janela', browser: 'Aba' }[st.displaySurface] || 'Captura';
-  const audio = stream.getAudioTracks().length ? ', com som' : '';
+  const audio = stream.getAudioTracks().length ? (nativeAudio.active && ignoreApps.length ? ', com som (sem ' + ignoreApps.length + ' programa' + (ignoreApps.length > 1 ? 's' : '') + ')' : ', com som') : '';
   $('captureInfo').textContent = `${kind}: ${st.width}×${st.height} a ${Math.round(st.frameRate || settings.fps)} FPS${audio}`;
 }
 
@@ -652,6 +710,7 @@ function bindForm() {
   $('audio').addEventListener('change', () => updateSettings({ ...settings, audio: $('audio').checked }));
   $('showPreview').addEventListener('change', () => { $('preview').srcObject = $('showPreview').checked ? stream : null; });
 
+  $('btnAppsRefresh').onclick = refreshApps;
   $('btnStart').onclick = startCapture;
   $('btnSwitch').onclick = startCapture;
   $('btnStop').onclick = stopCapture;
@@ -756,6 +815,95 @@ function renderViewers() {
   fillForm();
 }
 
+// ---------- programs whose sound is left out ----------
+let appsData = [];
+let loadedNative = false;
+let shownRows = '';
+let appsTimer = null;
+
+function renderApps() {
+  const list = $('appsList');
+  $('btnAppsRefresh').classList.toggle('hidden', !nativeInfo.supported);
+  if (!nativeInfo.supported) {
+    shownRows = '';
+    $('appsStatus').textContent = nativeInfo.reason || '';
+    $('appsHint').textContent = 'Sem isso, o som do PC vai inteiro (ou só o da aba, se você compartilhar uma aba com áudio).';
+    return;
+  }
+  const rows = buildRows(appsData, ignoreApps);
+  $('appsStatus').textContent = rows.some((r) => r.playing)
+    ? 'Programas com som neste PC ("tocando" = fazendo som agora):'
+    : 'Nenhum programa está tocando som agora. Os que você marcar ficam valendo para quando tocarem.';
+  // Redraw only when something changed, so the keyboard focus is not lost every few seconds.
+  const now = JSON.stringify(rows);
+  if (now !== shownRows) list.textContent = '';
+  for (const r of now !== shownRows ? rows : []) {
+    const row = el('div', 'app-row');
+    const label = el('label');
+    const box = el('input');
+    box.type = 'checkbox';
+    box.checked = r.ignored;
+    box.id = 'app-' + r.name;
+    box.addEventListener('change', () => setIgnored(r.name, box.checked));
+    label.appendChild(box);
+    label.appendChild(el('span', '', r.label));
+    row.appendChild(label);
+    if (r.playing) row.appendChild(el('span', 'tag on', 'tocando'));
+    else if (!r.running) row.appendChild(el('span', 'tag', 'não está aberto'));
+    if (r.suggested) row.appendChild(el('span', 'tag hint', 'sugerido'));
+    if (r.browser) row.appendChild(el('span', 'tag warn', 'todas as abas'));
+    list.appendChild(row);
+  }
+  shownRows = now;
+  const hasBrowser = rows.some((r) => r.browser && r.ignored);
+  $('appsHint').textContent = hasBrowser
+    ? 'Atenção: um navegador marcado tira o som de todas as abas e sites dele.'
+    : (settings.audio ? '' : 'Ao marcar um programa, o som do PC é ligado (você pode desligar em Qualidade → Ajustes avançados).');
+}
+
+async function refreshApps() {
+  if (!nativeInfo.supported) return;
+  try {
+    const r = await fetch('/api/audio/apps', { headers: { 'X-Host-Key': hostKey } });
+    if (!r.ok) throw new Error(String(r.status));
+    const d = await r.json();
+    appsData = d.apps || [];
+    if (!d.supported) { nativeInfo = { supported: false, reason: d.reason }; }
+    else if (d.reason) $('appsStatus').textContent = d.reason;
+  } catch (_) { /* keep the last list */ }
+  renderApps();
+}
+
+async function setIgnored(name, on) {
+  const before = wantNative();
+  const list = ignoreApps.filter((n) => n !== name);
+  if (on) list.push(name);
+  ignoreApps = list;
+  try {
+    const r = await fetch(`/api/audio/ignore?set=${encodeURIComponent(list.join(','))}`, { headers: { 'X-Host-Key': hostKey } });
+    if (!r.ok) throw new Error(await r.text());
+    ignoreApps = (await r.json()).ignore || list;
+  } catch (e) {
+    toast('Não deu para guardar a escolha: ' + e.message, 'warn');
+  }
+  if (on && !settings.audio) { await updateSettings({ ...settings, audio: true }); } // turning sound on reconnects by itself
+  else if (stream && settings.audio) {
+    const now = wantNative();
+    if (now && !nativeAudio.active) await swapAudioSource(true); // browser sound -> Vitra.exe sound
+    else if (!now && before && nativeAudio.active) await setAudioLive(true); // list emptied: back to the browser's sound
+    else updateCaptureInfo();
+  }
+  updateAudioHint();
+  renderApps();
+}
+
+function startAppsPolling() {
+  clearInterval(appsTimer);
+  refreshApps();
+  // Only while the page is in front: listing programs starts a small process each time.
+  appsTimer = setInterval(() => { if (!document.hidden && nativeInfo.supported) refreshApps(); }, 4000);
+}
+
 // ---------- invite links and network status ----------
 async function loadInfo() {
   try {
@@ -803,6 +951,11 @@ async function loadInfo() {
     }
     if (!(info.lanUrls || []).length) lan.appendChild(el('p', 'small muted', 'Nenhuma rede local encontrada.'));
     if (!iceServers.length) iceServers = info.iceServers || [];
+    const first = !loadedNative;
+    loadedNative = true;
+    nativeInfo = info.audioNative || { supported: false, reason: CLOUD ? 'Só funciona com o Vitra.exe aberto neste PC (não no modo nuvem).' : 'Só funciona no Windows, com o Vitra.exe.' };
+    ignoreApps = info.ignoreApps || ignoreApps;
+    if (first) { renderApps(); if (nativeInfo.supported) startAppsPolling(); updateAudioHint(); }
     if (info.upnp === 'trying' || info.upnp === 'tunnel-trying') setTimeout(loadInfo, 1500);
   } catch (e) {
     $('publicLink').value = 'Não foi possível ler as informações do servidor.';
@@ -829,6 +982,7 @@ if (!hostKey) {
   }
   detectAutoCodec();
   updateAudioHint();
+  renderApps();
   setLive(false);
   fillForm();
   renderViewers();

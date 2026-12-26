@@ -7,6 +7,8 @@ import {
   encodingFor, mergeSenderParameters, orderCodecs, diffSettings, degradationPreference, contentHint,
   estimateUploadMbps,
 } from '../public/js/settings.mjs';
+import vm from 'node:vm';
+import { PcmAssembler, PcmRing, buildRows, appLabel, workletSource, WORKLET_NAME } from '../public/js/native-audio.mjs';
 
 const require = createRequire(import.meta.url);
 const Invite = require('../public/js/invite.js');
@@ -45,6 +47,10 @@ test('capture options follow the settings', () => {
   const src = displayMediaOptions(normalizeSettings({ resolution: 'source', audio: false }));
   assert.equal(src.video.width, undefined);
   assert.equal(src.audio, false);
+  assert.equal(o.audio.restrictOwnAudio, true);
+  const native = displayMediaOptions(s, { browserAudio: false });
+  assert.equal(native.audio, false, 'sound comes from Vitra.exe, not from the browser');
+  assert.equal(native.systemAudio, 'exclude');
   assert.equal(trackConstraints(s).cursor, undefined, 'cursor cannot change live');
 });
 
@@ -136,4 +142,51 @@ test('start bitrate hint goes on every video codec, not on RTX or audio', async 
   assert.match(out, /a=fmtp:97 apt=96\r\n/);
   assert.match(out, /a=fmtp:111 minptime=10\r\n/);
   assert.equal(withStartBitrate(sdp, 0), sdp);
+});
+
+test('programs list: playing first, Discord suggested, ignored ones kept', () => {
+  const rows = buildRows([
+    { name: 'Spotify.exe', playing: false }, { name: 'chrome.exe', playing: true }, { name: 'Discord.exe', playing: true },
+  ], ['game.exe']);
+  assert.deepEqual(rows.map((r) => r.name), ['discord.exe', 'chrome.exe', 'spotify.exe', 'game.exe']);
+  assert.equal(rows[0].suggested, true);
+  assert.equal(rows[1].browser, true);
+  assert.deepEqual([rows[3].ignored, rows[3].running], [true, false]);
+  const empty = buildRows([], []);
+  assert.deepEqual(empty.map((r) => [r.name, r.suggested, r.ignored]), [['discord.exe', true, false]]);
+  assert.equal(buildRows([{ name: 'DiscordPTB.exe', playing: true }], []).length, 1, 'no second Discord row');
+  assert.equal(appLabel('msedge.exe'), 'Microsoft Edge');
+});
+
+test('PCM chunks are joined into whole stereo frames', () => {
+  const asm = new PcmAssembler();
+  const bytes = new Uint8Array(new Int16Array([1, -2, 300, -400]).buffer);
+  assert.equal(asm.push(bytes.subarray(0, 3)), null);
+  assert.deepEqual([...asm.push(bytes.subarray(3, 7))], [1, -2]);
+  assert.deepEqual([...asm.push(bytes.subarray(7))], [300, -400]);
+});
+
+test('audio ring: waits for a little sound, plays it, drops the oldest when full', () => {
+  const ring = new PcmRing(4, 2);
+  const l = new Float32Array(2);
+  const r = new Float32Array(2);
+  ring.write(new Int16Array([16384, -16384]));
+  assert.equal(ring.read(l, r), 0, 'still filling');
+  ring.write(new Int16Array([8192, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
+  assert.equal(ring.dropped, 2);
+  assert.equal(ring.size, 4);
+  assert.equal(ring.read(l, r), 2);
+});
+
+test('the AudioWorklet source runs by itself', () => {
+  let registered;
+  class AudioWorkletProcessor { constructor() { this.port = {}; } }
+  vm.runInNewContext(workletSource(), { AudioWorkletProcessor, Float32Array, Math, registerProcessor: (name, cls) => { registered = { name, cls }; } });
+  assert.equal(registered.name, WORKLET_NAME);
+  const node = new registered.cls();
+  node.port.onmessage({ data: new Int16Array(4096 * 2).fill(16384) });
+  const out = [new Float32Array(128), new Float32Array(128)];
+  assert.equal(node.process([], [out]), true);
+  assert.equal(out[0][0], 0.5);
+  assert.equal(out[1][127], 0.5);
 });

@@ -70,13 +70,20 @@ function videoConstraints(s) {
 }
 
 // Options for navigator.mediaDevices.getDisplayMedia().
-export function displayMediaOptions(s) {
+// browserAudio: false when the sound comes from Vitra.exe instead (some programs ignored),
+// so the browser must not add its own sound on top.
+// restrictOwnAudio (Chrome/Edge): this page's own sound is never captured. windowAudio
+// (Chrome/Edge 141+): when one window is shared, its sound comes with it. Browsers that
+// do not know these ignore them.
+export function displayMediaOptions(s, { browserAudio = true } = {}) {
+  const audio = s.audio && browserAudio;
   return {
     video: videoConstraints(s),
-    audio: s.audio
-      ? { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
+    audio: audio
+      ? { echoCancellation: false, noiseSuppression: false, autoGainControl: false, restrictOwnAudio: true }
       : false,
-    systemAudio: s.audio ? 'include' : 'exclude',
+    systemAudio: audio ? 'include' : 'exclude',
+    windowAudio: audio ? 'window' : 'exclude',
     selfBrowserSurface: 'exclude',
     surfaceSwitching: 'include',
     monitorTypeSurfaces: 'include',

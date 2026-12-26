@@ -3,12 +3,12 @@ const net = require('net');
 const crypto = require('crypto');
 const { createServer } = require('../server');
 
-async function startServer(overrides = {}) {
+async function startServer(overrides = {}, state = {}) {
   const config = {
     port: 0, key: 'chave-teste-123', hostKey: 'host-key-abcdef', maxViewers: 4,
     upnp: false, openBrowser: false, iceServers: [{ urls: 'stun:127.0.0.1:3478' }], ...overrides,
   };
-  const s = createServer(config);
+  const s = createServer(config, state);
   await new Promise((r) => s.server.listen(0, '127.0.0.1', r));
   const port = s.server.address().port;
   config.port = port;

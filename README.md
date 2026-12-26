@@ -26,6 +26,27 @@ Na primeira vez o Vitra baixa o `cloudflared` (programa oficial da Cloudflare) p
 - Sem túnel (só rede local, porta ou UPnP): `Vitra.exe --no-tunnel`.
 - Para gerar o exe: `node build/build-exe.js` (Node 25.5+), sai em `dist/Vitra.exe`.
 
+## Ignorar o som de alguns programas (Discord)
+
+No cartão **Sons que o amigo não ouve**, marque os programas cujo som não deve ir para quem
+assiste. O caso mais comum é o Discord: sem isso o seu amigo ouve a própria voz de volta.
+A escolha fica guardada no `config.json` (`"ignoreApps": ["discord.exe"]`).
+
+- Precisa do **Windows 10 versão 2004** ou mais novo e do Vitra rodando no seu PC (não vale
+  no modo nuvem). Funciona no Chrome, no Edge e no Firefox.
+- Com algum programa marcado, o som é o do PC inteiro **menos** os marcados, não importa a
+  tela, janela ou aba que você escolheu.
+- **Abas do navegador** são todas o mesmo programa: não dá para ignorar uma aba só. Compartilhe
+  só a aba que quer mostrar (marcando "Compartilhar áudio da aba", sem programa marcado) ou use
+  o Discord do aplicativo de desktop.
+- O navegador não sabe tirar um programa do som, então quem captura é o `vitra-audio.exe`
+  ([native/vitra-audio.cpp](native/vitra-audio.cpp), loopback de processo do WASAPI).
+  Ele vai dentro do `Vitra.exe` se houver um compilador C++ (Visual Studio ou MinGW) na hora
+  do `node build/build-exe.js`. Rodando pelo `iniciar.bat`, gere com `npm run build:audio`.
+- Com **um** programa marcado, tudo o mais entra, inclusive programas abertos depois. Com
+  **dois ou mais**, o Vitra junta o som dos outros um a um e confere a lista a cada 2,5 s:
+  um programa novo pode levar esse tempo para começar a ser ouvido, com um pequeno corte.
+
 ## Chrome, Edge ou Firefox?
 
 Os três compartilham a tela. Diferenças medidas neste PC (1080p com movimento):
@@ -35,7 +56,7 @@ Os três compartilham a tela. Diferenças medidas neste PC (1080p com movimento)
 | FPS máximo | 144 (se o monitor tiver) | 60 (limite do encoder do Firefox) |
 | Qualidade (bitrate) | até o que você escolher | ~5 Mbps (o Firefox segura sozinho) |
 | Codec no "Automático" | H.264 pela placa de vídeo | VP8 (o H.264 do Firefox é lento: 9-11 FPS) |
-| Som do PC | vai junto com a tela (marque "Compartilhar áudio do sistema") | não vai junto: use uma entrada de áudio ("Mixagem estéreo", cabo virtual ou microfone) |
+| Som do PC | vai junto com a tela (marque "Compartilhar áudio do sistema") | no Windows o Vitra captura sozinho (precisa do `vitra-audio.exe`); sem ele, use "Mixagem estéreo", cabo virtual ou microfone |
 
 **Modo reserva:** só entra quando a conexão direta com um amigo falha 2 vezes seguidas.
 A imagem passa pelo seu PC (menos FPS, sem som). Os dois lados veem o motivo, e o amigo
