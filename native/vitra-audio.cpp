@@ -1,7 +1,7 @@
 // vitra-audio.exe: small Windows helper for Vitra.
 //
 //   vitra-audio.exe --list
-//       Prints, as JSON on stdout, the programs that have an audio session on the default
+//       Prints, as JSON on stdout, the programs that have an audio session on any active
 //       output device: [{"name":"Discord.exe","pid":1234,"pids":[1234,5678],"playing":true}]
 //       "pid" is the root of the program's process tree (the topmost ancestor with the same
 //       .exe name), which is what the capture modes below need.
@@ -20,8 +20,8 @@
 // and the helper notices when the reader is gone (the write fails and it exits).
 // Needs Windows 10 version 2004 (build 19041) or newer. Errors go to stderr.
 //
-// Build: x86_64-w64-mingw32-g++ -O2 -static -o vitra-audio.exe vitra-audio.cpp -lole32 -loleaut32 -luuid
-//    or: cl /O2 /EHsc vitra-audio.cpp ole32.lib oleaut32.lib
+// Build: node build/build-audio.js  (x86_64-w64-mingw32-g++ -std=c++17 -O2 -s -static ... -lole32 -loleaut32 -luuid -lwinmm)
+//    or: cl /O2 /EHsc vitra-audio.cpp ole32.lib oleaut32.lib winmm.lib
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -36,6 +36,7 @@
 #include <audioclient.h>
 #include <audiopolicy.h>
 #include <tlhelp32.h>
+#include <mmsystem.h>
 #include <io.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -158,26 +159,15 @@ DWORD rootOf(DWORD pid, const std::map<DWORD, ProcInfo>& procs) {
 }
 
 // ---- --list ----
-int listApps() {
-  IMMDeviceEnumerator* en = NULL;
-  if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), NULL, CLSCTX_ALL, __uuidof(IMMDeviceEnumerator), (void**)&en))) {
-    fprintf(stderr, "no audio device enumerator\n");
-    return 2;
-  }
-  IMMDevice* dev = NULL;
-  HRESULT hr = en->GetDefaultAudioEndpoint(eRender, eConsole, &dev);
-  if (FAILED(hr)) { printf("[]\n"); en->Release(); return 0; }  // no sound device: nothing playing
-  IAudioSessionManager2* mgr = NULL;
-  hr = dev->Activate(__uuidof(IAudioSessionManager2), CLSCTX_ALL, NULL, (void**)&mgr);
-  if (FAILED(hr)) { fprintf(stderr, "no session manager (0x%08lx)\n", (unsigned long)hr); dev->Release(); en->Release(); return 2; }
-  IAudioSessionEnumerator* ses = NULL;
-  hr = mgr->GetSessionEnumerator(&ses);
-  if (FAILED(hr)) { fprintf(stderr, "no session list (0x%08lx)\n", (unsigned long)hr); mgr->Release(); dev->Release(); en->Release(); return 2; }
+struct Group { std::string name; DWORD root; std::vector<DWORD> pids; bool playing; };
 
-  struct Group { std::string name; DWORD root; std::vector<DWORD> pids; bool playing; };
-  std::map<std::wstring, Group> groups;
-  std::vector<std::wstring> order;
-  auto procs = snapshotProcesses();
+// Adds the sessions of one output device to groups (one group per .exe name).
+void collectSessions(IMMDevice* dev, const std::map<DWORD, ProcInfo>& procs,
+                     std::map<std::wstring, Group>& groups, std::vector<std::wstring>& order) {
+  IAudioSessionManager2* mgr = NULL;
+  if (FAILED(dev->Activate(__uuidof(IAudioSessionManager2), CLSCTX_ALL, NULL, (void**)&mgr)) || !mgr) return;
+  IAudioSessionEnumerator* ses = NULL;
+  if (FAILED(mgr->GetSessionEnumerator(&ses)) || !ses) { mgr->Release(); return; }
   int count = 0;
   ses->GetCount(&count);
   for (int i = 0; i < count; i++) {
@@ -191,7 +181,7 @@ int listApps() {
       ctl->GetState(&state);
       bool system = ctl2->IsSystemSoundsSession() == S_OK;
       auto it = procs.find(pid);
-      if (!system && pid != 0 && it != procs.end()) {
+      if (!system && pid != 0 && pid != GetCurrentProcessId() && it != procs.end()) {
         std::wstring key = lower(it->second.exe);
         auto g = groups.find(key);
         if (g == groups.end()) {
@@ -199,12 +189,37 @@ int listApps() {
           order.push_back(key);
           g = groups.find(key);
         }
-        g->second.pids.push_back(pid);
+        if (std::find(g->second.pids.begin(), g->second.pids.end(), pid) == g->second.pids.end()) g->second.pids.push_back(pid);
         if (state == AudioSessionStateActive) g->second.playing = true;
       }
       ctl2->Release();
     }
     ctl->Release();
+  }
+  ses->Release();
+  mgr->Release();
+}
+
+// Lists the programs on every active output device (Discord often plays on a headset
+// that is not the default device).
+int listApps() {
+  IMMDeviceEnumerator* en = NULL;
+  if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), NULL, CLSCTX_ALL, __uuidof(IMMDeviceEnumerator), (void**)&en))) {
+    fprintf(stderr, "no audio device enumerator\n");
+    return 2;
+  }
+  IMMDeviceCollection* devs = NULL;
+  HRESULT hr = en->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &devs);
+  if (FAILED(hr) || !devs) { printf("[]\n"); en->Release(); return 0; }  // no sound device: nothing playing
+
+  std::map<std::wstring, Group> groups;
+  std::vector<std::wstring> order;
+  auto procs = snapshotProcesses();
+  UINT n = 0;
+  devs->GetCount(&n);
+  for (UINT d = 0; d < n; d++) {
+    IMMDevice* dev = NULL;
+    if (SUCCEEDED(devs->Item(d, &dev)) && dev) { collectSessions(dev, procs, groups, order); dev->Release(); }
   }
   printf("[");
   bool first = true;
@@ -217,7 +232,8 @@ int listApps() {
   }
   printf("]\n");
   fflush(stdout);
-  ses->Release(); mgr->Release(); dev->Release(); en->Release();
+  devs->Release();
+  en->Release();
   return 0;
 }
 
@@ -228,6 +244,7 @@ struct Capture {
   HANDLE event = NULL;
   std::vector<int16_t> pending;
   bool alive = false;
+  bool primed = false;  // has enough queued to play without gaps
 };
 
 bool openCapture(ActivateFn activate, DWORD pid, DWORD mode, Capture& c) {
@@ -318,30 +335,46 @@ int capture(DWORD mode, std::vector<DWORD> pids) {
   if (!open) { fprintf(stderr, "no capture could be opened\n"); return 3; }
   _setmode(_fileno(stdout), _O_BINARY);
   HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+  timeBeginPeriod(1);
+
+  // The output follows the real clock: every round writes exactly the frames for the time
+  // that passed, taking them from each capture's queue (zeros where a capture has less).
+  // So several captures are mixed in step, and the output never runs ahead of real time.
+  const size_t kMaxQueued = 4800 * 2;  // 100 ms per capture; older sound is dropped to stay live
+  LARGE_INTEGER freq, last, now;
+  QueryPerformanceFrequency(&freq);
+  QueryPerformanceCounter(&last);
+  double carry = 0;
   std::vector<int16_t> mix;
-  const size_t silence = 480 * 2;  // 10 ms
   for (;;) {
     Sleep(10);
-    size_t longest = 0;
     int alive = 0;
     for (auto& c : caps) {
       if (!c.alive) continue;
-      if (!drain(c)) { c.alive = false; fprintf(stderr, "a capture stopped (program closed?)\n"); continue; }
+      if (!drain(c)) { c.alive = false; c.pending.clear(); fprintf(stderr, "a capture stopped (program closed?)\n"); continue; }
       alive++;
-      longest = std::max(longest, c.pending.size());
+      if (c.pending.size() > kMaxQueued) c.pending.erase(c.pending.begin(), c.pending.end() - kMaxQueued);
     }
     if (!alive) { fprintf(stderr, "all captures stopped\n"); return 4; }
-    if (longest == 0) {  // nothing playing: keep the pipe moving with silence
-      mix.assign(silence, 0);
-    } else {
-      mix.assign(longest, 0);
-      for (auto& c : caps) {
-        for (size_t i = 0; i < c.pending.size(); i++) {
-          int v = (int)mix[i] + (int)c.pending[i];
-          mix[i] = (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
-        }
-        c.pending.clear();
+    QueryPerformanceCounter(&now);
+    double exact = (double)(now.QuadPart - last.QuadPart) * 48000.0 / (double)freq.QuadPart + carry;
+    last = now;
+    size_t frames = (size_t)exact;
+    carry = exact - (double)frames;
+    if (frames > 4800) frames = 4800;  // after a stall, do not burst more than 100 ms
+    if (!frames) continue;
+    mix.assign(frames * 2, 0);
+    const size_t kPrime = 960 * 2;  // 20 ms queued before a capture is played (absorbs uneven packets)
+    for (auto& c : caps) {
+      if (!c.primed && c.pending.size() >= kPrime) c.primed = true;
+      if (!c.primed) continue;
+      size_t take = std::min(mix.size(), c.pending.size());
+      if (take < mix.size()) c.primed = false;  // ran dry: fill up again first
+      for (size_t i = 0; i < take; i++) {
+        int v = (int)mix[i] + (int)c.pending[i];
+        mix[i] = (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
       }
+      c.pending.erase(c.pending.begin(), c.pending.begin() + take);
     }
     if (!writeAll(out, mix.data(), mix.size() * sizeof(int16_t))) return 0;  // reader gone
   }

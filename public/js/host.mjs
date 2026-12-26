@@ -243,15 +243,12 @@ async function swapAudioSource(on) {
   updateAudioHint();
 }
 
-// Turns sound on/off (or changes where it comes from) while live. Vitra.exe sound and Firefox:
-// swap the track, no new screen picker. Chrome/Edge with the browser's own sound: it comes with
-// the screen, so the picker opens again.
+// Turns sound on/off while live. Vitra.exe sound and Firefox: swap the track, no new screen
+// picker. Chrome/Edge with the browser's own sound: it comes with the screen, so the picker opens again.
 async function setAudioLive(on) {
   if (IS_FIREFOX || (on && wantNative())) return swapAudioSource(on);
-  if (nativeAudio.active) {
-    await swapAudioSource(false); // drop the Vitra.exe sound first
-    if (!on) return undefined;
-  }
+  if (!on && nativeAudio.active) return swapAudioSource(false); // just drop the Vitra.exe sound
+  nativeAudio.stop(); // the browser's sound takes over (list emptied), or sound off
   return startCapture();
 }
 
@@ -818,26 +815,22 @@ function renderViewers() {
 // ---------- programs whose sound is left out ----------
 let appsData = [];
 let loadedNative = false;
-let shownRows = '';
 let appsTimer = null;
 
 function renderApps() {
   const list = $('appsList');
+  list.textContent = '';
   $('btnAppsRefresh').classList.toggle('hidden', !nativeInfo.supported);
   if (!nativeInfo.supported) {
-    shownRows = '';
     $('appsStatus').textContent = nativeInfo.reason || '';
     $('appsHint').textContent = 'Sem isso, o som do PC vai inteiro (ou só o da aba, se você compartilhar uma aba com áudio).';
     return;
   }
   const rows = buildRows(appsData, ignoreApps);
   $('appsStatus').textContent = rows.some((r) => r.playing)
-    ? 'Programas com som neste PC ("tocando" = fazendo som agora):'
+    ? 'Programas tocando som agora:'
     : 'Nenhum programa está tocando som agora. Os que você marcar ficam valendo para quando tocarem.';
-  // Redraw only when something changed, so the keyboard focus is not lost every few seconds.
-  const now = JSON.stringify(rows);
-  if (now !== shownRows) list.textContent = '';
-  for (const r of now !== shownRows ? rows : []) {
+  for (const r of rows) {
     const row = el('div', 'app-row');
     const label = el('label');
     const box = el('input');
@@ -854,7 +847,6 @@ function renderApps() {
     if (r.browser) row.appendChild(el('span', 'tag warn', 'todas as abas'));
     list.appendChild(row);
   }
-  shownRows = now;
   const hasBrowser = rows.some((r) => r.browser && r.ignored);
   $('appsHint').textContent = hasBrowser
     ? 'Atenção: um navegador marcado tira o som de todas as abas e sites dele.'

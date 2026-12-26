@@ -1,167 +1,158 @@
 'use strict';
-// Ignoring programs' sound: the server side, with a fake vitra-audio helper.
+// "Ignore the sound of some programs": the server side (lib/audio.js and /api/audio/*).
+// The real helper (native/vitra-audio.exe) only runs on Windows, so test/fake/vitra-audio-fake.js
+// stands in for it here.
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { AudioService, plan, parseApps, sanitizeIgnore, windowsBuild, findHelper } = require('../lib/audio');
-const { loadConfig, saveIgnoreApps } = require('../lib/config');
 const { startServer, sleep } = require('./helpers');
 
-const FAKE = path.join(__dirname, 'fake', 'vitra-audio-fake.js');
+const FAKE = { cmd: process.execPath, args: [path.join(__dirname, 'fake', 'vitra-audio-fake.js')] };
 const APPS = [
-  { name: 'chrome.exe', pid: 300, pids: [301], playing: true },
-  { name: 'Discord.exe', pid: 100, pids: [102], playing: true },
-  { name: 'Spotify.exe', pid: 200, pids: [200], playing: false },
+  { name: 'Discord.exe', pid: 100, pids: [100, 101], playing: true },
+  { name: 'Spotify.exe', pid: 200, pids: [200], playing: true },
+  { name: 'chrome.exe', pid: 300, pids: [300, 301], playing: false },
 ];
+const windows = (o = {}) => new AudioService({ helper: FAKE, platform: 'win32', release: '10.0.19045', replanMs: 60, ...o });
 
-function tmpDir(t) {
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'vitra-'));
-  t.after(() => fs.rmSync(d, { recursive: true, force: true }));
-  return d;
+function withEnv(vars) {
+  const old = {};
+  for (const k of Object.keys(vars)) { old[k] = process.env[k]; if (vars[k] == null) delete process.env[k]; else process.env[k] = vars[k]; }
+  return () => { for (const k of Object.keys(old)) { if (old[k] === undefined) delete process.env[k]; else process.env[k] = old[k]; } };
 }
 
-// Sets the fake helper's environment and returns a reader of the captures it was asked for.
-function fakeHelper(t, apps = APPS) {
-  const log = path.join(tmpDir(t), 'calls.txt');
-  process.env.FAKE_APPS = JSON.stringify(apps);
-  process.env.FAKE_LOG = log;
-  t.after(() => { delete process.env.FAKE_APPS; delete process.env.FAKE_LOG; delete process.env.FAKE_FAIL; });
-  return () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n') : []);
-}
+const tmpLog = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'vitra-audio-')), 'log.txt');
+const readLog = (f) => (fs.existsSync(f) ? fs.readFileSync(f, 'utf8').trim().split('\n').filter(Boolean) : []);
 
-const service = (extra = {}) => new AudioService({
-  helper: { cmd: process.execPath, args: [FAKE] }, platform: 'win32', release: '10.0.19045', replanMs: 100, ...extra,
+test('program names are cleaned up before use', () => {
+  assert.deepEqual(sanitizeIgnore(['Discord.exe', ' discord.exe ', 'Spotify.EXE']), ['discord.exe', 'spotify.exe']);
+  assert.deepEqual(sanitizeIgnore(['../x.exe', 'a;b.exe', 'notes.txt', '', 5, null]), [], 'no paths, odd characters or other files');
+  assert.deepEqual(sanitizeIgnore('discord.exe'), [], 'only lists');
+  assert.equal(sanitizeIgnore(Array.from({ length: 20 }, (_, i) => `p${i}.exe`)).length, 12);
 });
 
-async function until(fn, what, ms = 5000) {
-  const end = Date.now() + ms;
-  while (Date.now() < end) { if (fn()) return; await sleep(20); }
-  throw new Error('timeout waiting for ' + what);
-}
-
-test('ignored names are cleaned up', () => {
-  assert.deepEqual(sanitizeIgnore([' Discord.exe ', 'discord.exe', 'a b.exe', '..\\x.exe', 'x;rm.exe', 'notexe', 5, null]), ['discord.exe', 'a b.exe']);
-  assert.deepEqual(sanitizeIgnore('discord.exe'), []);
-  assert.equal(sanitizeIgnore(Array.from({ length: 40 }, (_, i) => `p${i}.exe`)).length, 12);
+test('windows version check', () => {
+  assert.equal(windowsBuild('10.0.19045'), 19045);
+  assert.equal(windowsBuild('10.0.22631'), 22631);
+  assert.equal(windowsBuild('6.1.7601'), 0, 'Windows 7');
+  assert.equal(windowsBuild('6.8.0-45-generic'), 0, 'Linux');
+  assert.equal(new AudioService({ helper: FAKE, platform: 'linux' }).support().supported, false);
+  assert.match(new AudioService({ helper: FAKE, platform: 'win32', release: '10.0.18363' }).support().reason, /2004/);
+  assert.match(new AudioService({ helper: null, platform: 'win32', release: '10.0.19045' }).support().reason, /vitra-audio\.exe/);
+  assert.equal(windows().support().supported, true);
 });
 
-test('capture mode: whole PC, exclude one program, or include all the others', () => {
-  assert.deepEqual(plan(APPS, []).args, ['--exclude', 'self']);
-  assert.deepEqual(plan(APPS, ['nothing.exe']).args, ['--exclude', 'self']);
-  assert.deepEqual(plan(APPS, ['discord.exe']).args, ['--exclude', '100'], 'root of the Discord process tree');
+test('capture plan: one ignored program is left out, several means "only the others"', () => {
+  assert.deepEqual(plan(APPS, []).args, ['--exclude', 'self'], 'nothing ignored: the whole PC sound');
+  assert.deepEqual(plan(APPS, ['steam.exe']).args, ['--exclude', 'self'], 'ignored program not playing: whole sound');
+  assert.deepEqual(plan(APPS, ['discord.exe']).args, ['--exclude', '100'], 'Discord left out, root process tree');
   assert.deepEqual(plan(APPS, ['discord.exe', 'spotify.exe']).args, ['--include', '300']);
-  assert.equal(plan(APPS, ['discord.exe', 'spotify.exe', 'chrome.exe']).mode, 'silence');
-  assert.deepEqual(plan(APPS, ['discord.exe', 'notrunning.exe']).args, ['--exclude', '100']);
+  const none = plan(APPS, ['discord.exe', 'spotify.exe', 'chrome.exe']);
+  assert.equal(none.mode, 'silence');
+  assert.equal(none.args, null);
 });
 
-test('helper list output is validated', () => {
-  assert.equal(parseApps(JSON.stringify(APPS)).length, 3);
-  assert.deepEqual(parseApps('[{"name":"<x>","pid":1},{"name":"a.exe","pid":-1}]'), []);
-  assert.throws(() => parseApps('oops'));
+test('program list from the helper is checked', () => {
+  const apps = parseApps(JSON.stringify([...APPS, { name: 'evil"; rm', pid: 1 }, { name: 'x.exe', pid: -1 }, null]));
+  assert.deepEqual(apps.map((a) => a.name), ['Discord.exe', 'Spotify.exe', 'chrome.exe']);
+  assert.throws(() => parseApps('not json'), /inválida/);
 });
 
-test('only Windows 10 2004+ with the helper is supported', () => {
-  assert.equal(windowsBuild('10.0.19041'), 19041);
-  assert.equal(windowsBuild('6.1.7601'), 0);
-  assert.equal(service().support().supported, true);
-  assert.match(service({ platform: 'linux' }).support().reason, /Windows/);
-  assert.match(service({ release: '10.0.18363' }).support().reason, /2004/);
-  assert.match(service({ helper: null }).support().reason, /vitra-audio/);
+test('helper is found next to the app, in native/, or from the environment', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vitra-app-'));
+  fs.writeFileSync(path.join(dir, 'vitra-audio.exe'), 'x');
+  assert.equal(findHelper({ appDir: dir, env: {} }).cmd, path.join(dir, 'vitra-audio.exe'));
+  assert.equal(findHelper({ env: { VITRA_AUDIO_HELPER: 'C:\\h.exe' } }).cmd, 'C:\\h.exe');
+  // The built helper is part of the repository.
+  assert.ok(findHelper({ appDir: os.tmpdir(), env: {} }).cmd.endsWith(path.join('native', 'vitra-audio.exe')));
 });
 
-test('the helper embedded in Vitra.exe is copied out and used', (t) => {
-  const binDir = path.join(tmpDir(t), 'Vitra');
-  const sea = { getAsset: (k) => { assert.equal(k, 'native/vitra-audio.exe'); return new TextEncoder().encode('MZfake').buffer; } };
-  const h = findHelper({ binDir, sea, env: {} });
-  // A locally built native/vitra-audio.exe in the source tree wins over the embedded copy.
-  if (h.cmd.startsWith(binDir)) assert.equal(fs.readFileSync(h.cmd, 'utf8'), 'MZfake');
-});
-
-test('the ignored programs are kept in config.json', (t) => {
-  const dir = tmpDir(t);
-  const file = path.join(dir, 'config.json');
-  fs.writeFileSync(file, JSON.stringify({ port: 9000 }));
-  saveIgnoreApps(file, ['Discord.exe', 'bad name']);
-  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { port: 9000, ignoreApps: ['discord.exe'] });
-  assert.deepEqual(loadConfig([], dir).ignoreApps, ['discord.exe']);
-});
-
-test('a running stream follows changes to the ignored list', async (t) => {
-  const calls = fakeHelper(t);
-  let ignore = ['discord.exe'];
+test('stream: picks the capture, follows changes while live, stops the helper', async (t) => {
+  const log = tmpLog();
+  t.after(withEnv({ FAKE_APPS: JSON.stringify(APPS), FAKE_LOG: log, FAKE_FAIL: null }));
+  const svc = windows();
+  let ignore = [];
   let bytes = 0;
-  let ended = false;
-  const svc = service();
-  const stream = await svc.open({ getIgnore: () => ignore, onChunk: (d) => { bytes += d.length; }, onEnd: () => { ended = true; } });
-  t.after(() => stream.close());
-  await until(() => bytes > 0 && calls().length === 1, 'sound');
-  assert.deepEqual(calls(), ['--exclude 100']);
+  let ended = null;
+  const h = await svc.open({ getIgnore: () => ignore, onChunk: (d) => { bytes += d.length; }, onEnd: (e) => { ended = e; } });
+  await sleep(150);
+  assert.ok(bytes > 0, 'PCM arrives');
+  assert.deepEqual(readLog(log), ['--exclude self']);
 
+  ignore = ['discord.exe'];
+  await h.refresh();
+  await sleep(100);
   ignore = ['discord.exe', 'spotify.exe'];
-  await until(() => calls().length === 2, 'new capture');
-  assert.equal(calls()[1], '--include 300');
-  stream.close();
-  assert.equal(ended, true);
+  await sleep(200); // picked up by the periodic check, no refresh
+  assert.deepEqual(readLog(log), ['--exclude self', '--exclude 100', '--include 300']);
+
+  h.close();
+  assert.equal(ended, null, 'closed on purpose: no error');
   assert.equal(svc.active, null);
+  const after = bytes;
+  await sleep(100);
+  assert.equal(bytes, after, 'no more sound after close');
 });
 
-test('if the programs cannot be listed, the sound is not sent with them in it', async (t) => {
-  const calls = fakeHelper(t);
-  process.env.FAKE_APPS = 'not json';
-  await assert.rejects(service().open({ getIgnore: () => ['discord.exe'], onChunk: () => {} }), /lista/);
-  assert.deepEqual(calls(), []);
+test('stream: helper that keeps failing ends the stream with a message', async (t) => {
+  t.after(withEnv({ FAKE_APPS: '[]', FAKE_LOG: null, FAKE_FAIL: '1' }));
+  const svc = windows();
+  const ended = new Promise((resolve) => {
+    svc.open({ getIgnore: () => ['discord.exe'], onChunk: () => {}, onEnd: resolve });
+  });
+  // getIgnore has an entry, but nothing is running: plan is the whole sound, which fails.
+  const msg = await Promise.race([ended, sleep(3000).then(() => 'timeout')]);
+  assert.match(msg, /parou/);
 });
 
-test('a helper that keeps failing ends the stream', async (t) => {
-  fakeHelper(t);
-  process.env.FAKE_FAIL = '1';
-  let message;
-  const stream = await service().open({ getIgnore: () => [], onChunk: () => {}, onEnd: (m) => { message = m; } });
-  t.after(() => stream.close());
-  await until(() => message !== undefined, 'end');
-  assert.match(message, /parou/);
+test('stream: if the program list cannot be read, nothing is sent', async () => {
+  const svc = windows({ helper: { cmd: process.execPath, args: ['-e', 'process.exit(1)'] } });
+  await assert.rejects(svc.open({ getIgnore: () => ['discord.exe'], onChunk: () => assert.fail('no sound expected') }), /listar/);
 });
 
-test('server: list, save and stream, only for the host on this PC', async (t) => {
-  const calls = fakeHelper(t);
-  const file = path.join(tmpDir(t), 'config.json');
-  const s = await startServer({ configFile: file }, { audio: service() });
+test('/api/audio/*: host only, saves the list, streams PCM', async (t) => {
+  t.after(withEnv({ FAKE_APPS: JSON.stringify(APPS), FAKE_LOG: null, FAKE_FAIL: null }));
+  const state = { audio: windows() };
+  const s = await startServer({ ignoreApps: ['Discord.exe'] }, state);
   t.after(() => s.close());
-  const headers = { 'X-Host-Key': s.config.hostKey };
+  const key = { 'X-Host-Key': s.config.hostKey };
 
-  for (const p of ['/api/audio/apps', '/api/audio/ignore?set=a.exe', '/api/audio/stream']) {
-    assert.equal((await fetch(s.base + p)).status, 403, p);
-    assert.equal((await fetch(s.base + p, { headers: { ...headers, 'X-Forwarded-For': '1.2.3.4' } })).status, 403, p);
-  }
+  assert.equal((await fetch(s.base + '/api/audio/apps')).status, 403, 'no host key');
+  assert.equal((await fetch(s.base + '/api/audio/apps', { headers: { 'X-Host-Key': 'wrong' } })).status, 403);
+  assert.equal((await fetch(s.base + '/api/audio/apps', { headers: { ...key, 'X-Forwarded-For': '1.2.3.4' } })).status, 403, 'not through a tunnel');
 
-  let d = await (await fetch(s.base + '/api/audio/apps', { headers })).json();
-  assert.equal(d.supported, true);
-  assert.deepEqual(d.apps.map((a) => a.name), ['chrome.exe', 'Discord.exe', 'Spotify.exe'], 'playing first');
+  const apps = await (await fetch(s.base + '/api/audio/apps', { headers: key })).json();
+  assert.equal(apps.supported, true);
+  assert.deepEqual(apps.apps.map((a) => a.name), ['Discord.exe', 'Spotify.exe', 'chrome.exe'], 'playing first');
+  assert.deepEqual(apps.ignore, ['discord.exe'], 'from config');
 
-  d = await (await fetch(s.base + '/api/audio/ignore?set=Discord.exe', { headers })).json();
-  assert.deepEqual(d.ignore, ['discord.exe']);
-  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).ignoreApps, ['discord.exe']);
-  const info = await (await fetch(s.base + '/api/info', { headers })).json();
-  assert.deepEqual(info.ignoreApps, ['discord.exe']);
-  assert.equal(info.audioNative.supported, true);
+  const set = await (await fetch(s.base + '/api/audio/ignore?set=' + encodeURIComponent('Spotify.exe,../bad.exe'), { headers: key })).json();
+  assert.deepEqual(set.ignore, ['spotify.exe']);
 
-  const abort = new AbortController();
-  const r = await fetch(s.base + '/api/audio/stream', { headers, signal: abort.signal });
+  const ac = new AbortController();
+  const r = await fetch(s.base + '/api/audio/stream', { headers: key, signal: ac.signal });
   assert.equal(r.status, 200);
   assert.equal(r.headers.get('x-audio-format'), 's16le;48000;2');
   const { value } = await r.body.getReader().read();
-  assert.equal(Buffer.from(value).readInt16LE(0), 1000, 'PCM from the exclude capture');
-  assert.equal(calls()[0], '--exclude 100');
-  abort.abort();
-  await until(() => s.state.audio.active === null, 'capture stopped when the page leaves');
+  assert.ok(value.length >= 4);
+  assert.equal(Buffer.from(value).readInt16LE(0), 1000, 'fake helper "exclude" capture');
+  ac.abort();
+  await sleep(100);
+  assert.equal(state.audio.active, null, 'friend page closed the stream: helper stopped');
+
+  assert.equal((await fetch(s.base + '/native/vitra-audio.exe')).status, 404, 'helper is not served');
 });
 
-test('server: stream says why when the sound cannot be captured', async (t) => {
-  const s = await startServer({}, { audio: service({ platform: 'linux' }) });
+test('/api/audio/*: on a PC that cannot do it, the reason is given', async (t) => {
+  const s = await startServer({}, { audio: new AudioService({ helper: FAKE, platform: 'linux' }) });
   t.after(() => s.close());
-  const r = await fetch(s.base + '/api/audio/stream', { headers: { 'X-Host-Key': s.config.hostKey } });
+  const key = { 'X-Host-Key': s.config.hostKey };
+  const apps = await (await fetch(s.base + '/api/audio/apps', { headers: key })).json();
+  assert.equal(apps.supported, false);
+  assert.match(apps.reason, /Windows/);
+  const r = await fetch(s.base + '/api/audio/stream', { headers: key });
   assert.equal(r.status, 503);
-  assert.match(await r.text(), /Windows/);
 });

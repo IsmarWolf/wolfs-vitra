@@ -4,6 +4,7 @@
   "maxViewers": 4,
   "upnp": false,
   "openBrowser": true,
+  "ignoreApps": [],
   "iceServers": [
     { "urls": "stun:stun.l.google.com:19302" }
   ]

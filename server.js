@@ -110,6 +110,8 @@ function createServer(config, state = {}) {
   function serveFile(res, rel, extra = {}) {
     const full = path.normalize(path.join(PUBLIC_DIR, rel));
     if (!full.startsWith(PUBLIC_DIR + path.sep)) return send(res, 403, 'Proibido');
+    // The sound helper is embedded next to the pages in Vitra.exe, but it is not a page.
+    if (path.relative(PUBLIC_DIR, full).split(path.sep)[0] === 'native') return send(res, 404, 'Não encontrado');
     let data;
     try {
       data = readPublic(path.relative(PUBLIC_DIR, full));
@@ -157,7 +159,8 @@ function createServer(config, state = {}) {
     if (p === '/api/audio/ignore') {
       const raw = url.searchParams.get('set') || '';
       try {
-        state.ignoreApps = saveIgnoreApps(config.configFile, raw.split(','));
+        // Kept in config.json, so the choice is still there next time (tests run without a file).
+        state.ignoreApps = config.configFile ? saveIgnoreApps(config.configFile, raw.split(',')) : sanitizeIgnore(raw.split(','));
       } catch (e) {
         return send(res, 500, 'Não deu para salvar: ' + e.message);
       }

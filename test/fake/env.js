@@ -68,15 +68,6 @@ class El {
 }
 const focused = { id: null };
 
-function findIn(elements, id) {
-  for (const e of elements) {
-    if (e.id === id) return e;
-    const found = findIn(e.children || [], id);
-    if (found) return found;
-  }
-  return null;
-}
-
 function makeDocument(htmlPath) {
   const html = fs.readFileSync(htmlPath, 'utf8');
   const byId = new Map();
@@ -100,8 +91,7 @@ function makeDocument(htmlPath) {
   const doc = {
     body: new El('body'),
     listeners: {},
-    // Also finds elements the page created (e.g. the checkboxes of the programs list).
-    getElementById: (id) => byId.get(id) || findIn(all, id),
+    getElementById: (id) => byId.get(id) || null,
     createElement: (t) => new El(t),
     querySelectorAll: (sel) => (sel === '[data-copy]' ? copyButtons : []),
     addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); },

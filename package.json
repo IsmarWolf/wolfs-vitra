@@ -10,8 +10,8 @@
   },
   "scripts": {
     "start": "node server.js",
-    "build:audio": "node build/build-audio.js",
     "test": "node --test \"test/*.test.js\" \"test/*.test.mjs\"",
+    "som:compilar": "node build/build-audio.js",
     "nuvem:testar": "cd cloudflare && npx wrangler dev",
     "nuvem:publicar": "cd cloudflare && npx wrangler deploy"
   }

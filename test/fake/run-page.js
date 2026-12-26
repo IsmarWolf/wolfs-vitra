@@ -82,7 +82,13 @@ process.on('message', async (m) => {
     const el = m.id ? document.getElementById(m.id) : null;
     if (m.cmd === 'click') el.dispatch('click');
     else if (m.cmd === 'set') { el[m.prop] = m.value; el.dispatch(m.event || 'change'); }
-    else if (m.cmd === 'copyButton') document.querySelectorAll('[data-copy]').find((b) => b.dataset.copy === m.target).click();
+    else if (m.cmd === 'toggleApp') {
+      // Checkbox of one row in "Sons que o amigo não ouve" (rows are made by the script, no id lookup).
+      const row = document.getElementById('appsList').children.find((r) => r.children[0].children[0].id === 'app-' + m.name);
+      const box = row.children[0].children[0];
+      box.checked = m.value;
+      box.dispatch('change');
+    } else if (m.cmd === 'copyButton') document.querySelectorAll('[data-copy]').find((b) => b.dataset.copy === m.target).click();
     process.send({ seq: m.seq, ok: true, state: snapshot() });
   } catch (e) {
     process.send({ seq: m.seq, ok: false, error: e.stack });

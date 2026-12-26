@@ -26,27 +26,6 @@ Na primeira vez o Vitra baixa o `cloudflared` (programa oficial da Cloudflare) p
 - Sem túnel (só rede local, porta ou UPnP): `Vitra.exe --no-tunnel`.
 - Para gerar o exe: `node build/build-exe.js` (Node 25.5+), sai em `dist/Vitra.exe`.
 
-## Ignorar o som de alguns programas (Discord)
-
-No cartão **Sons que o amigo não ouve**, marque os programas cujo som não deve ir para quem
-assiste. O caso mais comum é o Discord: sem isso o seu amigo ouve a própria voz de volta.
-A escolha fica guardada no `config.json` (`"ignoreApps": ["discord.exe"]`).
-
-- Precisa do **Windows 10 versão 2004** ou mais novo e do Vitra rodando no seu PC (não vale
-  no modo nuvem). Funciona no Chrome, no Edge e no Firefox.
-- Com algum programa marcado, o som é o do PC inteiro **menos** os marcados, não importa a
-  tela, janela ou aba que você escolheu.
-- **Abas do navegador** são todas o mesmo programa: não dá para ignorar uma aba só. Compartilhe
-  só a aba que quer mostrar (marcando "Compartilhar áudio da aba", sem programa marcado) ou use
-  o Discord do aplicativo de desktop.
-- O navegador não sabe tirar um programa do som, então quem captura é o `vitra-audio.exe`
-  ([native/vitra-audio.cpp](native/vitra-audio.cpp), loopback de processo do WASAPI).
-  Ele vai dentro do `Vitra.exe` se houver um compilador C++ (Visual Studio ou MinGW) na hora
-  do `node build/build-exe.js`. Rodando pelo `iniciar.bat`, gere com `npm run build:audio`.
-- Com **um** programa marcado, tudo o mais entra, inclusive programas abertos depois. Com
-  **dois ou mais**, o Vitra junta o som dos outros um a um e confere a lista a cada 2,5 s:
-  um programa novo pode levar esse tempo para começar a ser ouvido, com um pequeno corte.
-
 ## Chrome, Edge ou Firefox?
 
 Os três compartilham a tela. Diferenças medidas neste PC (1080p com movimento):
@@ -56,7 +35,31 @@ Os três compartilham a tela. Diferenças medidas neste PC (1080p com movimento)
 | FPS máximo | 144 (se o monitor tiver) | 60 (limite do encoder do Firefox) |
 | Qualidade (bitrate) | até o que você escolher | ~5 Mbps (o Firefox segura sozinho) |
 | Codec no "Automático" | H.264 pela placa de vídeo | VP8 (o H.264 do Firefox é lento: 9-11 FPS) |
-| Som do PC | vai junto com a tela (marque "Compartilhar áudio do sistema") | no Windows o Vitra captura sozinho (precisa do `vitra-audio.exe`); sem ele, use "Mixagem estéreo", cabo virtual ou microfone |
+| Som do PC | vai junto com a tela (marque "Compartilhar áudio do sistema") | o Vitra.exe pega o som do PC sozinho (Windows 10 2004+); sem ele, use uma entrada de áudio ("Mixagem estéreo", cabo virtual ou microfone) |
+
+## Sons que o amigo não ouve (Discord, por exemplo)
+
+Na página de quem compartilha, o cartão **Sons que o amigo não ouve** lista os
+programas que estão tocando som agora. Marque o Discord e o seu amigo para de ouvir
+a própria voz de volta; o resto do som do PC continua indo. A escolha fica guardada
+no `config.json` e vale também para quando o programa abrir depois. Dá para marcar
+e desmarcar com a transmissão no ar.
+
+- Funciona no **Windows 10 versão 2004 (2020) ou mais novo**, com o Vitra.exe ou o
+  `iniciar.bat` (o servidor roda o `native/vitra-audio.exe`, que usa o recurso do
+  Windows de capturar o som "de todos menos um programa"). Não precisa de
+  Mixagem estéreo nem de cabo virtual.
+- Com programas marcados, o som não vem mais do navegador, vem do Vitra. Por isso
+  vale para qualquer tela escolhida, no Chrome, Edge e Firefox.
+- **Abas do navegador:** para o Windows, todas as abas de um navegador são o mesmo
+  programa. Não dá para ignorar uma aba sozinha: marcar o Chrome tira o som de todas
+  as abas dele. Para o Discord, use o aplicativo de desktop. Para esconder uma aba,
+  compartilhe só a aba que quer mostrar com "Compartilhar áudio da aba".
+- Com 2 ou mais programas marcados, o Vitra captura "só os outros" que estão
+  tocando, e um programa que começa a tocar depois entra em até ~3 segundos.
+
+Para recompilar o `vitra-audio.exe` depois de mexer em `native/vitra-audio.cpp`:
+`npm run som:compilar` (precisa do MinGW-w64; no Linux `g++-mingw-w64-x86-64`).
 
 **Modo reserva:** só entra quando a conexão direta com um amigo falha 2 vezes seguidas.
 A imagem passa pelo seu PC (menos FPS, sem som). Os dois lados veem o motivo, e o amigo
@@ -251,7 +254,7 @@ node server.js [--port 8787] [--key minhachave] [--max-viewers 4]
 npm test
 ```
 
-34 testes, sem dependências (precisa do Node.js 22 ou mais novo para rodar os testes). O que eles cobrem:
+58 testes, sem dependências (precisa do Node.js 22 ou mais novo para rodar os testes). O que eles cobrem:
 
 - Servidor: páginas, bloqueio da página do anfitrião para quem é de fora, chave
   errada, bloqueio após tentativas, limite de pessoas, troca de mensagens,
@@ -267,7 +270,13 @@ npm test
   servidor real: link, mudança de FPS e codec ao vivo, modo reserva, código de
   convite, link errado, painel inicial, predefinições, avisos sem janelas de alerta
   e erros mostrados ao lado do campo.
+- Sons que o amigo não ouve: nomes de programa aceitos, escolha do modo de captura
+  (excluir um programa, "só os outros", som inteiro), troca ao vivo, falhas do
+  ajudante, rotas /api/audio só para o anfitrião, e a página marcando o Discord,
+  pegando o som do Vitra e voltando para o som do navegador (com um vitra-audio
+  falso, porque o de verdade só roda no Windows).
 
-**Não testado de verdade:** captura de tela no Windows, vídeo WebRTC real entre
+**Não testado de verdade:** o `vitra-audio.exe` no Windows (ele só foi compilado
+aqui, sem rodar), captura de tela no Windows, vídeo WebRTC real entre
 dois navegadores, UPnP num roteador de verdade, conexão pela internet com CGNAT,
 som e a aparência das telas (não havia navegador aqui para tirar uma foto delas). O WebRTC nos testes é simulado, então o primeiro teste real vai ser no seu PC.

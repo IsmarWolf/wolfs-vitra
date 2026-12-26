@@ -3,5 +3,3 @@ node_modules/
 
 .wrangler/
 dist/
-native/*.exe
-native/*.obj

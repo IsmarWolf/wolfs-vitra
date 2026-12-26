@@ -1,10 +1,8 @@
 // Builds dist/Vitra.exe: Node.js + the server + the pages in one file (Node single executable).
 // Run: node build/build-exe.js   (needs Node 25.5+, and npx to fetch esbuild and rcedit)
-// For the "ignore sounds" option it also needs a C++ compiler (see build-audio.js).
 const { execFileSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
-const { buildAudioHelper } = require('./build-audio');
 
 const root = path.join(__dirname, '..');
 const dist = path.join(root, 'dist');
@@ -28,12 +26,10 @@ const assets = {};
   }
 })(path.join(root, 'public'));
 
-// The sound helper ("ignore Discord") goes inside Vitra.exe too. Windows only.
-if (process.platform === 'win32') {
-  const helper = buildAudioHelper();
-  if (helper) assets['native/vitra-audio.exe'] = helper;
-  else console.warn('AVISO: sem compilador C++ (Visual Studio ou MinGW). O Vitra.exe vai sair SEM a opção de ignorar sons de programas.');
-}
+// The sound helper (native/vitra-audio.exe) goes in too; the server copies it out when needed.
+const helper = path.join(root, 'native', 'vitra-audio.exe');
+if (fs.existsSync(helper)) assets['native/vitra-audio.exe'] = helper;
+else console.warn('Aviso: native/vitra-audio.exe não existe; o exe sai sem "ignorar sons de programas". Rode node build/build-audio.js.');
 
 const exe = path.join(dist, process.platform === 'win32' ? 'Vitra.exe' : 'vitra');
 fs.writeFileSync(path.join(dist, 'sea-config.json'), JSON.stringify({
